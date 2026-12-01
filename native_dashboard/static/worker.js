@@ -1031,13 +1031,19 @@ function buildTrajectory(state, analysis) {
       position += 1;
     }
   }
+  const panelCounts = new Uint32Array(analysis.panelCount);
+  for (const seg of analysis.visibleSegments) {
+    const p = analysis.segmentPanel[seg];
+    if (p >= 0 && p < analysis.panelCount) panelCounts[p] += 1;
+  }
   return {
     vertices: vertices.subarray(0, link * 4), panels: panels.subarray(0, link * 2),
     colors: colors.subarray(0, link * 2), times: times.subarray(0, link * 2),
     animals: animals.subarray(0, link * 2),
     segments: segments.subarray(0, link * 2),
     samples: samples.subarray(0, link * 2), panelCount: analysis.panelCount,
-    panelNames: analysis.panelNames, bounds: spatialBounds(analysis, 98),
+    panelNames: analysis.panelNames, panelCounts: Array.from(panelCounts),
+    bounds: spatialBounds(analysis, 98),
     animalNames: header.categories.animal,
     columns: Number(state.panelColumns) || 0, links: link,
     maxTime: playbackLimit(state, analysis),
@@ -1076,8 +1082,14 @@ function gridGeometry(state, analysis) {
 }
 
 function spatialCommon(state, analysis, grid) {
+  const panelCounts = new Uint32Array(analysis.panelCount);
+  for (const seg of analysis.visibleSegments) {
+    const p = analysis.segmentPanel[seg];
+    if (p >= 0 && p < analysis.panelCount) panelCounts[p] += 1;
+  }
   return {
     ...grid, panelCount: analysis.panelCount, panelNames: analysis.panelNames,
+    panelCounts: Array.from(panelCounts),
     columns: Number(state.panelColumns) || 0,
     rois: analysis.panelRois,
     roiCounts: {left: Array.from(analysis.roiCounts.left), right: Array.from(analysis.roiCounts.right)},

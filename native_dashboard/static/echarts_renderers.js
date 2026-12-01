@@ -1239,29 +1239,39 @@ export class EChartsMetricsRenderer extends EChartRenderer {
       this._gridRects.push(gridRect);
       const metricStatistics = this.statistics?.metrics?.find(result => result.metric === key);
       const letters = compactLetters(data.panelCount, metricStatistics?.pairwise || []);
+      if (!this.metricCache.has(key)) {
+        this.metricCache.set(key, metricSummary(data, key, this.animalVisibility));
+      }
+      const {boxes, stats, profiles, animalRows, range, unit} = this.metricCache.get(key);
       xAxis.push({
         gridIndex: metricIndex, type: "category", data: data.panelNames, ...axisBase(),
         axisLabel: {
           ...axisBase().axisLabel,
           rotate: data.panelCount > 5 ? 26 : 0,
           margin: 8,
-          formatter: (value, index) => `${value}${metricStatistics && letters[index] ? `\n${letters[index]}` : ""}`,
+          formatter: (value, index) => {
+            const count = stats[index]?.n;
+            const letter = metricStatistics && letters[index] ? letters[index] : "";
+            const meta = [letter, Number.isFinite(count) ? `n=${count}` : ""].filter(Boolean).join(" · ");
+            return meta ? `${value}\n${meta}` : value;
+          },
         },
       });
       yAxis.push({gridIndex: metricIndex, type: "value", scale: true, ...axisBase()});
-      if (!this.metricCache.has(key)) {
-        this.metricCache.set(key, metricSummary(data, key, this.animalVisibility));
-      }
-      const {boxes, stats, profiles, animalRows, range, unit} = this.metricCache.get(key);
       this._defaultYRanges.push(range);
       const activeRange = zoomState[metricIndex]
         ? {lower: zoomState[metricIndex].lo, upper: zoomState[metricIndex].hi}
         : range;
       dataZoom.push(verticalSliderZoom(activeRange, metricIndex, gridRect));
 
+      const kwP = metricStatistics?.omnibus?.p;
+      const kwText = Number.isFinite(kwP)
+        ? `KW p ${kwP < .001 ? "< 0.001" : formatNumber(kwP, 3)}`
+        : "";
+      const subParts = [kwText, rangeNote(range, unit)].filter(Boolean);
       titles.push({
         text: baseTitle,
-        subtext: rangeNote(range, unit),
+        subtext: subParts.join(" · "),
         itemGap: 3,
         left: gridRect.left, top: topBand + row * cellH + 6,
         textStyle: {fontSize: 13, fontWeight: 680, color: INK},
@@ -1336,6 +1346,8 @@ export class EChartsMetricsRenderer extends EChartRenderer {
       const medianEntries = stats
         .map((st, panel) => (st ? {panel, ...st, panelName: data.panelNames?.[panel] || `Panel ${panel + 1}`} : null))
         .filter(Boolean);
+      const medianDigits = key === "tortuosity" ? 3 : 1;
+      const showMedianText = data.panelCount <= 8;
       series.push({
         type: "custom", xAxisIndex: metricIndex, yAxisIndex: metricIndex,
         data: medianEntries.map(entry => ({value: [entry.panel, entry.median], ...entry, metric: baseTitle, unit})),
@@ -1345,10 +1357,31 @@ export class EChartsMetricsRenderer extends EChartRenderer {
           if (!entry || !params.coordSys) return null;
           const pt = api.coord([entry.panel, entry.median]);
           if (pt[1] < params.coordSys.y || pt[1] > params.coordSys.y + params.coordSys.height) return null;
-          return {
+          const bar = {
             type: "line",
             shape: {x1: pt[0] - boxHalfW - 2, y1: pt[1], x2: pt[0] + boxHalfW + 2, y2: pt[1]},
             style: {stroke: INK, lineWidth: 2.6, lineCap: "round"},
+          };
+          if (!showMedianText) return bar;
+          return {
+            type: "group",
+            children: [
+              bar,
+              {
+                type: "text",
+                style: {
+                  text: formatNumber(entry.median, medianDigits),
+                  x: pt[0] + boxHalfW + 6,
+                  y: pt[1],
+                  fill: INK,
+                  font: "600 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+                  textAlign: "left",
+                  textVerticalAlign: "middle",
+                  stroke: "rgba(255,255,255,0.92)",
+                  lineWidth: 3,
+                },
+              },
+            ],
           };
         },
       });
@@ -1517,6 +1550,8 @@ export class EChartsRoiRenderer extends EChartRenderer {
           : {value: [NaN, NaN, NaN, NaN, NaN], n: 0, panelName: st.side ? "Right" : "Left"}),
       });
       const validStats = panelStats.filter(st => st.n > 0);
+      const formatRoiMed = val => (index === 0 ? `${formatNumber(val * 100, 1)}%`
+        : (index === 3 ? `${formatNumber(val, 1)}°` : `${formatNumber(val, 2)}s`));
       series.push({
         type: "custom", xAxisIndex: index, yAxisIndex: index, silent: true, clip: true, z: 6,
         data: validStats.map(st => [st.side, st.median]),
@@ -1525,10 +1560,33 @@ export class EChartsRoiRenderer extends EChartRenderer {
           if (!st || !params.coordSys) return null;
           const pt = api.coord([st.side, st.median]);
           if (pt[1] < params.coordSys.y || pt[1] > params.coordSys.y + params.coordSys.height) return null;
+          const labelY = Math.max(
+            params.coordSys.y + 8,
+            Math.min(pt[1], params.coordSys.y + params.coordSys.height - 9),
+          );
           return {
-            type: "line",
-            shape: {x1: pt[0] - boxHalfW - 3, y1: pt[1], x2: pt[0] + boxHalfW + 3, y2: pt[1]},
-            style: {stroke: INK, lineWidth: 2.6, lineCap: "round"},
+            type: "group",
+            children: [
+              {
+                type: "line",
+                shape: {x1: pt[0] - boxHalfW - 3, y1: pt[1], x2: pt[0] + boxHalfW + 3, y2: pt[1]},
+                style: {stroke: INK, lineWidth: 2.6, lineCap: "round"},
+              },
+              {
+                type: "text",
+                style: {
+                  text: `${formatRoiMed(st.median)} (n=${st.n})`,
+                  x: pt[0] + boxHalfW + 7,
+                  y: labelY,
+                  fill: INK,
+                  font: "600 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+                  textAlign: "left",
+                  textVerticalAlign: "middle",
+                  stroke: "rgba(255,255,255,0.92)",
+                  lineWidth: 3,
+                },
+              },
+            ],
           };
         },
       });

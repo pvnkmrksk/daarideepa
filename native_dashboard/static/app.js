@@ -217,11 +217,23 @@ function datasetSummary(visible = null) {
   if (!counts) return;
   const rows = visible?.visibleRows ?? counts.retainedRows;
   const segments = visible?.visibleSegments ?? counts.segments;
+  const animals = visible?.animals ?? counts.animals;
   byId("dataset-summary").innerHTML = `
     <div><b>${formatCount(rows)}</b><span>visible / ${formatCount(counts.retainedRows)} rows</span></div>
     <div><b>${formatCount(segments)}</b><span>visible / ${formatCount(counts.segments)} segments</span></div>
     <div><b>${formatCount(counts.animals)}</b><span>animals</span></div>
     <div><b>${liveMode ? "Live" : formatCount(counts.files)}</b><span>${liveMode ? "observation window" : "files"}${counts.duplicateFilesSkipped ? ` · ${formatCount(counts.duplicateFilesSkipped)} duplicate copies skipped` : ""}${counts.unsupportedFilesSkipped ? ` · ${formatCount(counts.unsupportedFilesSkipped)} non-trajectory CSVs skipped` : ""}</span></div>`;
+  const kpi = byId("workspace-kpi");
+  if (kpi) {
+    const filtered = segments < counts.segments || rows < counts.retainedRows;
+    const pct = counts.segments ? Math.round(segments / counts.segments * 100) : 100;
+    const compactRows = rows >= 1e6 ? `${(rows / 1e6).toFixed(1)}M` : (rows >= 1e3 ? `${(rows / 1e3).toFixed(1)}k` : String(rows));
+    kpi.classList.toggle("is-filtered", filtered);
+    kpi.innerHTML = filtered
+      ? `<b>${formatCount(segments)}</b><span>/ ${formatCount(counts.segments)} trials (${pct}%)</span><i>·</i><b>${formatCount(animals)}</b><span>animals</span><i>·</i><span>${compactRows} pts</span>`
+      : `<b>${formatCount(segments)}</b><span>trials</span><i>·</i><b>${formatCount(animals)}</b><span>animals</span><i>·</i><span>${compactRows} pts</span>`;
+    kpi.title = `${formatCount(segments)} of ${formatCount(counts.segments)} trials (${pct}%) · ${formatCount(animals)} of ${formatCount(counts.animals)} animals · ${formatCount(rows)} of ${formatCount(counts.retainedRows)} retained rows`;
+  }
 }
 
 function renderFilterAudit(audit = []) {
@@ -620,6 +632,7 @@ function populateControls(restoreUrl = false) {
   if (["config", "scene", "vr", "fly", "folder"].includes(grouped)) byId("label-axis").value = grouped;
   renderDisplayLabels();
   applyButton.disabled = false; resetViewButton.disabled = false; byId("resample-button").disabled = false;
+  if (byId("hud-reset-view")) byId("hud-reset-view").disabled = false;
   byId("export-button").disabled = false;
   const maxTime = Math.max(0, datasetHeader.playbackQuantiles?.p95 ?? datasetHeader.playbackMax ?? 0);
   byId("time-scrubber").max = maxTime; byId("time-scrubber").value = maxTime;
@@ -950,6 +963,7 @@ function restoreViewStateFromUrl() {
   } catch (_) { /* retain safe default */ }
   applyDisplayUnits(false);
   applyPlotHostHeight(false);
+  syncQuickPills();
 }
 
 const scopeProducts = {
@@ -1555,10 +1569,8 @@ function handleWorkerMessage(event) {
   }
 }
 
-async function loadDataset(source) {
+async function loadDatasetFromRequest({requestFactory, sourceValue = "", restoreUrl = false, workingTitle, workingDetail}) {
   if (liveMode) return;
-  source = String(source || "").trim();
-  if (!source) { setStatus("error", "A data source is required", "Enter a CSV, folder, or recursive glob."); return; }
   stopPlayback(true);
   cancelPendingReport();
   clearTimeout(computeTimer); clearTimeout(deferredAnalysisTimer); clearTimeout(deferredStatisticsTimer);
@@ -1571,10 +1583,8 @@ async function loadDataset(source) {
   worker?.terminate(); worker = null;
   byId("export-button").disabled = true;
   byId("download-choice-button").disabled = true;
-  const urlSource = new URLSearchParams(location.search).get("source") || "";
-  const restoreUrl = initialUrlStateAvailable && urlSource === source;
-  initialUrlStateAvailable = false;
-  setStatus("working", "Loading and preprocessing", "Python is applying the trusted loader once, then packaging typed browser columns.");
+  setStatus("working", workingTitle || "Loading and preprocessing",
+    workingDetail || "Python is applying the trusted loader once, then packaging typed browser columns.");
   setLoadProgress(4);
   const progressTimer = setInterval(() => {
     const progress = byId("load-progress");
@@ -1583,18 +1593,20 @@ async function loadDataset(source) {
   }, 180);
   byId("load-button").disabled = true; applyButton.disabled = true;
   try {
-    const response = await fetch("/api/load", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({source}), signal: loadController.signal});
+    const response = await requestFactory(loadController.signal);
     if (epoch !== loadEpoch) return;
     if (!response.ok) {
       const error = await response.json().catch(() => ({error: `HTTP ${response.status}`}));
       throw new Error(error.error || `Load failed with HTTP ${response.status}`);
     }
     setLoadProgress(78);
+    const resolvedSource = response.headers.get("X-Resolved-Source") || sourceValue;
     const buffer = await response.arrayBuffer();
     if (epoch !== loadEpoch) return;
     setLoadProgress(92);
     const parsed = parseBinary(buffer);
-    datasetHeader = parsed.header; sourceInput.value = source;
+    datasetHeader = parsed.header;
+    if (resolvedSource) sourceInput.value = resolvedSource;
     byId("source-popover").open = false;
     visibleSegmentOptions = []; currentDurationSummary = datasetHeader.playbackQuantiles || null;
     populateControls(restoreUrl); products = {}; sharedView = null; recipeViewportPending = false; newDataset = true; sampleSeed = 0;
@@ -1610,7 +1622,8 @@ async function loadDataset(source) {
     };
     worker.postMessage({type: "init", header: datasetHeader, buffer, bodyOffset: parsed.bodyOffset}, [buffer]);
     setLoadProgress(100);
-    setStatus("working", "Data loaded", `${formatCount(datasetHeader.counts.retainedRows)} retained rows from ${formatCount(datasetHeader.counts.files)} files transferred once${datasetHeader.counts.duplicateFilesSkipped ? `; ${formatCount(datasetHeader.counts.duplicateFilesSkipped)} duplicate copies skipped` : ""}. Building local views.`);
+    const sourceTag = response.headers.get("X-Source-Label");
+    setStatus("working", "Data loaded", `${formatCount(datasetHeader.counts.retainedRows)} retained rows from ${formatCount(datasetHeader.counts.files)} files${sourceTag ? ` (${sourceTag})` : ""} transferred once${datasetHeader.counts.duplicateFilesSkipped ? `; ${formatCount(datasetHeader.counts.duplicateFilesSkipped)} duplicate copies skipped` : ""}. Building local views.`);
   } catch (error) {
     if (epoch === loadEpoch) setStatus("error", "Could not load data", error.message);
   } finally {
@@ -1622,6 +1635,49 @@ async function loadDataset(source) {
       applyButton.disabled = !workerReady;
     }
   }
+}
+
+async function loadDataset(source) {
+  if (liveMode) return;
+  source = String(source || "").trim();
+  if (!source) { setStatus("error", "A data source is required", "Enter a CSV, folder, or recursive glob."); return; }
+  const urlSource = new URLSearchParams(location.search).get("source") || "";
+  const restoreUrl = initialUrlStateAvailable && urlSource === source;
+  initialUrlStateAvailable = false;
+  await loadDatasetFromRequest({
+    sourceValue: source,
+    restoreUrl,
+    requestFactory: signal => fetch("/api/load", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({source}),
+      signal,
+    }),
+  });
+}
+
+async function loadDroppedFiles(items, folderLabel = "dropped-data") {
+  if (liveMode) return;
+  initialUrlStateAvailable = false;
+  const form = new FormData();
+  form.append("folder", folderLabel || "dropped-data");
+  for (const item of items) {
+    form.append("paths", item.path);
+    form.append("files", item.file, item.file.name || item.path.split("/").pop() || "data.csv");
+  }
+  const csvCount = items.filter(item => /\.csv(?:\.gz)?$/i.test(item.path)).length;
+  const jsonCount = items.length - csvCount;
+  await loadDatasetFromRequest({
+    sourceValue: folderLabel,
+    restoreUrl: false,
+    workingTitle: `Loading ${folderLabel || "dropped files"}`,
+    workingDetail: `Uploading ${formatCount(csvCount)} CSV file${csvCount === 1 ? "" : "s"}${jsonCount ? ` and ${formatCount(jsonCount)} config JSON${jsonCount === 1 ? "" : "s"}` : ""} to the local server.`,
+    requestFactory: signal => fetch("/api/load-files", {
+      method: "POST",
+      body: form,
+      signal,
+    }),
+  });
 }
 
 function talkGrid(product, spatialCanvas = false) {
@@ -1798,6 +1854,8 @@ function setDashboardView(view, save = true) {
   const exploreViews = new Set(spatial);
   if (exploreViews.has(currentView)) currentLens = currentView;
   byId("explore-section").dataset.lens = currentLens;
+  byId("workspace").dataset.activeView = currentView;
+  byId("workspace").dataset.spatial = spatial.has(currentView) ? "true" : "false";
   for (const button of document.querySelectorAll("[data-view-button]")) {
     const selected = spatial.has(currentView) ? "trajectory" : currentView;
     button.classList.toggle("active", button.dataset.viewButton === selected);
@@ -2073,7 +2131,7 @@ function applyRecipeControls(recipe) {
   trajectoryRenderer.setObservationWindows(byId("window-show").checked ? observationWindows() : []);
   for (const renderer of spatialRenderers) renderer.setMarginalsVisible(byId("show-marginals").checked);
   applyHeatmapVisuals(); applyDirectionVisuals(); updateFraction(); updatePlaybackLimit(); applyLocalRingObserver(false);
-  applyDisplayUnits(false); applyPlotHostHeight(false);
+  applyDisplayUnits(false); applyPlotHostHeight(false); syncQuickPills();
 }
 
 async function applyRecipe() {
@@ -2737,7 +2795,7 @@ byId("play-button").addEventListener("click", () => {
 });
 
 for (const id of ["angle-source", "polar-angle-source"]) {
-  byId(id).addEventListener("change", event => syncAngleSourceControls(event.target.value));
+  byId(id).addEventListener("change", event => { syncAngleSourceControls(event.target.value); syncQuickPills(); });
 }
 syncAngleSourceControls(byId("angle-source").value);
 
@@ -2815,11 +2873,14 @@ for (const control of document.querySelectorAll("[data-scope]")) {
   });
 }
 
-async function readDroppedEntry(entry, prefix, paths) {
+const DROP_SUPPORTED_RE = /\.(?:csv(?:\.gz)?|json)$/i;
+const DROP_CSV_RE = /\.csv(?:\.gz)?$/i;
+
+async function readDroppedEntry(entry, prefix, items) {
   if (entry.isFile) {
-    if (/\.csv(?:\.gz)?$/i.test(entry.name)) {
+    if (DROP_SUPPORTED_RE.test(entry.name)) {
       const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
-      paths.push({path: `${prefix}${entry.name}`, size: file.size});
+      items.push({path: `${prefix}${entry.name}`, size: file.size, file});
     }
     return;
   }
@@ -2828,56 +2889,127 @@ async function readDroppedEntry(entry, prefix, paths) {
   while (true) {
     const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
     if (!batch.length) break;
-    for (const child of batch) await readDroppedEntry(child, `${prefix}${entry.name}/`, paths);
+    for (const child of batch) await readDroppedEntry(child, `${prefix}${entry.name}/`, items);
   }
 }
 
-async function droppedPaths(transfer) {
-  const paths = [];
+async function collectDroppedItems(transfer) {
+  const items = [];
   const entries = [...(transfer.items || [])].map(item => item.webkitGetAsEntry?.()).filter(Boolean);
   if (entries.length) {
-    for (const entry of entries) await readDroppedEntry(entry, "", paths);
+    for (const entry of entries) await readDroppedEntry(entry, "", items);
   } else {
     for (const file of transfer.files || []) {
-      const path = file.webkitRelativePath || file.name;
-      if (/\.csv(?:\.gz)?$/i.test(path)) paths.push({path, size: file.size});
+      const path = (file.webkitRelativePath || file.name || "").replace(/\\/g, "/");
+      if (DROP_SUPPORTED_RE.test(path)) items.push({path, size: file.size, file});
     }
   }
-  return paths;
+  return items;
 }
+
+function collectPickedFiles(fileList) {
+  const items = [];
+  for (const file of fileList || []) {
+    const path = (file.webkitRelativePath || file.name || "").replace(/\\/g, "/");
+    if (DROP_SUPPORTED_RE.test(path)) items.push({path, size: file.size, file});
+  }
+  return items;
+}
+
+async function handleFileCollection(items, fallbackLabel = "dropped-data") {
+  const csvItems = items.filter(item => DROP_CSV_RE.test(item.path));
+  if (!csvItems.length) throw new Error("No .csv or .csv.gz files were found in that selection.");
+  const firstParts = csvItems[0].path.split("/");
+  const singleFolder = firstParts.length > 1 && csvItems.every(item => item.path.split("/")[0] === firstParts[0]);
+  const folder = singleFolder ? firstParts[0] : "";
+  if (singleFolder) {
+    setStatus("working", "Locating dropped folder", `${formatCount(csvItems.length)} CSV files detected; checking local path.`);
+    try {
+      const response = await fetch("/api/resolve-drop", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({folder, files: csvItems.map(({path, size}) => ({path, size}))}),
+      });
+      if (response.ok) {
+        const result = await response.json();
+        if (result?.source) {
+          sourceInput.value = result.source;
+          await loadDataset(result.source);
+          return;
+        }
+      }
+    } catch (_) {
+      /* fall through to direct file ingest */
+    }
+  }
+  const label = folder || (csvItems.length === 1 ? csvItems[0].path.replace(/\.csv(?:\.gz)?$/i, "") : fallbackLabel);
+  await loadDroppedFiles(items, label);
+}
+
+byId("choose-folder-button")?.addEventListener("click", () => byId("folder-picker")?.click());
+byId("choose-files-button")?.addEventListener("click", () => byId("files-picker")?.click());
+byId("folder-picker")?.addEventListener("change", async event => {
+  const input = event.target;
+  try {
+    const items = collectPickedFiles(input.files);
+    if (items.length) await handleFileCollection(items, "selected-folder");
+  } catch (error) {
+    setStatus("error", "Could not load the selected folder", error.message);
+  } finally {
+    input.value = "";
+  }
+});
+byId("files-picker")?.addEventListener("change", async event => {
+  const input = event.target;
+  try {
+    const items = collectPickedFiles(input.files);
+    if (items.length) await handleFileCollection(items, "selected-csvs");
+  } catch (error) {
+    setStatus("error", "Could not load the selected files", error.message);
+  } finally {
+    input.value = "";
+  }
+});
 
 let dragDepth = 0;
 const dropOverlay = byId("drop-overlay");
+function isExternalFileDrag(event) {
+  const types = [...(event.dataTransfer?.types || [])];
+  return types.includes("Files") || types.includes("text/uri-list");
+}
 window.addEventListener("dragenter", event => {
-  if (liveMode || ![...(event.dataTransfer?.types || [])].includes("Files")) return;
+  if (liveMode || !isExternalFileDrag(event)) return;
   event.preventDefault(); dragDepth += 1; dropOverlay.hidden = false;
 });
 window.addEventListener("dragover", event => {
-  if (liveMode || ![...(event.dataTransfer?.types || [])].includes("Files")) return;
+  if (liveMode || !isExternalFileDrag(event)) return;
   event.preventDefault(); event.dataTransfer.dropEffect = "copy"; dropOverlay.hidden = false;
 });
 window.addEventListener("dragleave", event => {
+  if (!dragDepth) return;
   event.preventDefault(); dragDepth = Math.max(0, dragDepth - 1);
   if (!dragDepth) dropOverlay.hidden = true;
 });
 window.addEventListener("drop", async event => {
-  if (liveMode) return;
+  if (liveMode || !isExternalFileDrag(event)) return;
   event.preventDefault(); dragDepth = 0; dropOverlay.hidden = true;
+  byId("source-popover").open = false;
   try {
-    const files = await droppedPaths(event.dataTransfer);
-    if (!files.length) throw new Error("No CSV files were found in that drop.");
-    const folder = files[0].path.split("/")[0];
-    setStatus("working", "Locating dropped folder", `${files.length.toLocaleString()} CSV files detected; resolving the local data path.`);
-    const response = await fetch("/api/resolve-drop", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({folder, files}),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `Folder resolution failed with HTTP ${response.status}`);
-    sourceInput.value = result.source;
-    await loadDataset(result.source);
+    const items = await collectDroppedItems(event.dataTransfer);
+    if (items.length) {
+      await handleFileCollection(items, "dropped-files");
+      return;
+    }
+    const uriList = (event.dataTransfer?.getData("text/uri-list") || "").split(/\r?\n/)
+      .map(line => line.trim()).find(line => line && !line.startsWith("#"));
+    if (uriList && uriList.toLowerCase().startsWith("file://")) {
+      sourceInput.value = uriList;
+      await loadDataset(uriList);
+      return;
+    }
+    throw new Error("No .csv or .csv.gz files were found in that drop.");
   } catch (error) {
-    setStatus("error", "Could not load the dropped folder", error.message);
+    setStatus("error", "Could not load the dropped data", error.message);
   }
 });
 
@@ -3024,6 +3156,34 @@ function startLiveMode() {
 }
 
 const urlSource = new URLSearchParams(location.search).get("source");
+
+function syncQuickPills() {
+  for (const group of document.querySelectorAll("[data-sync-select]")) {
+    const select = byId(group.dataset.syncSelect);
+    if (!select) continue;
+    for (const btn of group.querySelectorAll("button[data-value]")) {
+      const active = btn.dataset.value === select.value;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+  }
+}
+for (const group of document.querySelectorAll("[data-sync-select]")) {
+  const select = byId(group.dataset.syncSelect);
+  if (!select) continue;
+  group.addEventListener("click", event => {
+    const btn = event.target.closest("button[data-value]");
+    if (!btn || btn.dataset.value === select.value) return;
+    select.value = btn.dataset.value;
+    select.dispatchEvent(new Event("change", {bubbles: true}));
+    syncQuickPills();
+  });
+  select.addEventListener("change", syncQuickPills);
+}
+byId("hud-reset-view")?.addEventListener("click", () => resetViewButton.click());
+byId("rail-clean-button")?.addEventListener("click", () => byId("clean-button").click());
+syncQuickPills();
+
 if (liveMode) startLiveMode();
 else fetch("/native-config.json").then(response => response.json()).then(config => {
   const source = urlSource || config.defaultSource || "";
