@@ -82,9 +82,21 @@ def main():
             use_reloader=False,
         )
     else:
-        from waitress import serve
-
-        serve(app, host=args.host, port=args.port, threads=12)
+        try:
+            from waitress import serve
+        except ImportError:
+            logging.warning(
+                "waitress is not installed; falling back to Flask's threaded server."
+            )
+            app.run(
+                host=args.host,
+                port=args.port,
+                debug=False,
+                threaded=True,
+                use_reloader=False,
+            )
+        else:
+            serve(app, host=args.host, port=args.port, threads=12)
 
 
 if __name__ == "__main__":

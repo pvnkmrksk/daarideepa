@@ -121,6 +121,14 @@ try {
   throw error;
 }
 const spatialRenderers = [trajectoryRenderer, heatmapRenderer, directionRenderer, transitionRenderer];
+const echartsAnimalRenderers = [polarRenderer, headingRenderer, metricsRenderer, roiRenderer];
+for (const chart of echartsAnimalRenderers) {
+  chart.setAnimalVisibilityChangeHandler?.((nextVisibility) => {
+    animalVisibility = [...nextVisibility];
+    renderAnimalVisibility();
+    applyAnimalVisibility();
+  });
+}
 trajectoryRenderer.setInspectHandler((point, view) => {
   if (!workerReady || !worker) return;
   const requestId = ++latestInspectRequest;
@@ -219,10 +227,13 @@ function datasetSummary(visible = null) {
 function renderFilterAudit(audit = []) {
   const host = byId("filter-audit");
   if (!host) return;
+  if (!audit.length) { host.innerHTML = ""; return; }
   const source = audit[0] || {segments: 0, rows: 0};
+  const finalStage = audit[audit.length - 1] || source;
   const baseRows = Math.max(1, Number(source.rows) || 1);
   const baseSegments = Math.max(1, Number(source.segments) || 1);
-  host.innerHTML = audit.map((stage, index) => {
+  const finalPct = Math.max(0, Math.min(100, Number(finalStage.segments) / baseSegments * 100));
+  const rowsHtml = audit.map((stage, index) => {
     const previous = audit[Math.max(0, index - 1)] || source;
     const kept = Math.max(0, Math.min(100, Number(stage.segments) / baseSegments * 100));
     const rowKept = Math.max(0, Math.min(100, Number(stage.rows) / baseRows * 100));
@@ -233,26 +244,23 @@ function renderFilterAudit(audit = []) {
     return `<div class="filter-audit-row" title="${escapeHtml(title)}">
       <div class="audit-copy"><b>${escapeHtml(stage.label)}</b><span>${escapeHtml(detail)}</span></div>
       <i aria-hidden="true"><span style="width:${kept.toFixed(1)}%"></span></i>
-      <small><b>${formatCount(stage.segments)} / ${formatCount(source.segments)}</b><span>${formatNumber(kept, 1)}% replicates · ${formatNumber(rowKept, 1)}% rows</span></small>
+      <small><b>${formatCount(stage.segments)} / ${formatCount(source.segments)}</b><span>${formatNumber(kept, 1)}% · ${formatNumber(rowKept, 1)}% rows</span></small>
     </div>`;
   }).join("");
+  const wasOpen = host.querySelector("details")?.open ?? false;
+  host.innerHTML = `<details class="filter-audit-details"${wasOpen ? " open" : ""}>
+    <summary><span>Filter audit</span><b>${formatCount(finalStage.segments)} / ${formatCount(source.segments)} (${formatNumber(finalPct, 0)}%)</b></summary>
+    <div class="filter-audit-list">${rowsHtml}</div>
+  </details>`;
 }
 
 function applyAnimalVisibility() {
   trajectoryRenderer.setAnimalVisibility(animalVisibility);
   const charts = [polarRenderer, headingRenderer, metricsRenderer, roiRenderer];
-  for (const chart of charts) chart.animalVisibility = [...animalVisibility];
-  const activeSection = {
-    polar: "polar-section", heading: "heading-section", metrics: "metrics-section",
-    roi: "roi-section",
-  }[currentView];
-  const activeChart = {
-    "polar-section": polarRenderer,
-    "heading-section": headingRenderer,
-    "metrics-section": metricsRenderer,
-    "roi-section": roiRenderer,
-  }[activeSection];
-  activeChart?.syncAnimalLegend?.();
+  for (const chart of charts) {
+    if (typeof chart.setAnimalVisibility === "function") chart.setAnimalVisibility(animalVisibility);
+    else chart.animalVisibility = [...animalVisibility];
+  }
 }
 
 function renderAnimalVisibility() {
@@ -1082,18 +1090,28 @@ function sizePanelPlot(host, product) {
   const requested = Math.max(1, Number(product.columns) || numberValue("panel-columns", 2));
   const columns = Math.min(panelCount, requested);
   const rows = Math.max(1, Math.ceil(panelCount / columns));
-  const workspaceWidth = Math.max(360, byId("workspace")?.clientWidth || innerWidth);
-  const plotWidth = Math.max(320,
-    host.clientWidth || host.closest(".lens-panel, .plot-section")?.clientWidth || workspaceWidth);
+  const explicitHeight = byId("plot-host-height")?.value || "auto";
 
-  // Give every panel the same fraction of the viewport in both dimensions:
-  // two columns are about half-page width by half-page height, four columns
-  // about quarter-page width by quarter-page height. A floor prevents dense
-  // grids from becoming unreadable; extra rows extend the scrollable document.
-  const viewportAspect = Math.max(.35, innerHeight / Math.max(640, innerWidth));
-  const rowHeight = Math.round(Math.max(280,
-    Math.min(Math.max(420, innerHeight - 92), (plotWidth / columns) * viewportAspect)));
-  const gridHeight = rows * rowHeight;
+  const isCompare = currentView === "compare" && host.closest("#explore-section");
+  const isHeading = host.id === "heading-plot";
+  let gridHeight;
+  if (explicitHeight !== "auto" && !isCompare) {
+    const baseH = Math.max(420, Number(explicitHeight) || 720);
+    gridHeight = rows <= 2 ? baseH : Math.round(rows * Math.max(320, baseH / 2));
+  } else if (isCompare) {
+    const compareAvailable = Math.max(520, innerHeight - 134);
+    const quadHeight = Math.max(250, Math.floor((compareAvailable - 14) / 2));
+    gridHeight = rows <= 2 ? quadHeight : Math.round(rows * Math.max(240, quadHeight / 2));
+  } else {
+    const chrome = isHeading ? 150 : (host.id === "trajectory-plot" ? 174 : 162);
+    const available = Math.max(520, innerHeight - chrome);
+    if (rows <= 2) {
+      gridHeight = available;
+    } else {
+      const rowHeight = Math.round(Math.max(340, Math.min(440, available / 2)));
+      gridHeight = rows * rowHeight;
+    }
+  }
 
   host.dataset.panelGrid = "true";
   host.dataset.panelCount = String(panelCount);
@@ -1225,14 +1243,14 @@ function renderStatistics(data) {
       <td>${formatCount(rows)} / ${formatCount(sourceRows)}<small>${formatNumber(retained, 1)}%</small></td>
       <td>${index ? `−${formatCount(removed)}` : "—"}</td></tr>`;
   }).join("");
-  const auditCard = `<article class="statistics-card filter-statistics-card"><h3>Included-data audit</h3>
-    <small>Every result below uses the final intersection shown here. Replicates are the dashboard's exact Source file × Trial × Step segments.</small>
-    <table><thead><tr><th>Filter and setting</th><th>Replicates retained</th><th>Rows retained</th><th>Rows removed here</th></tr></thead><tbody>${auditRows}</tbody></table></article>`;
-  host.innerHTML = `<div class="statistics-grid">${auditCard}${metricCards}<article class="statistics-card"><h3>Circular direction</h3>
+  const auditCard = `<article class="statistics-card filter-statistics-card"><details class="statistics-audit-details"><summary><span>Included-data audit</span><small>${formatCount(audit[audit.length - 1]?.segments ?? 0)} / ${formatCount(sourceSegments)} replicates · ${formatCount(audit[audit.length - 1]?.rows ?? 0)} / ${formatCount(sourceRows)} rows</small></summary>
+    <p class="control-note">Every inferential test above uses the final intersection shown here. Replicates are exact Source file × Trial × Step segments.</p>
+    <table><thead><tr><th>Filter and setting</th><th>Replicates retained</th><th>Rows retained</th><th>Rows removed here</th></tr></thead><tbody>${auditRows}</tbody></table></details></article>`;
+  host.innerHTML = `<div class="statistics-grid">${metricCards}<article class="statistics-card"><h3>Circular direction</h3>
     <small>Rayleigh stars show non-uniformity; letters summarize Holm-adjusted mean-angle comparisons among directional groups.</small>
     <table><thead><tr><th>Panel</th><th>Group</th><th>n</th><th>Mean</th><th>R</th><th>Rayleigh p</th></tr></thead><tbody>${rayleighRows}</tbody></table>
     <table><thead><tr><th>Panel</th><th>Panel</th><th>Δ mean</th><th>Holm p</th></tr></thead><tbody>${circularRows || '<tr><td colspan="4">At least two directional panels are needed.</td></tr>'}</tbody></table></article>
-    <article class="statistics-card"><h3>Method</h3><small>${escapeHtml(data.method)}</small><p class="control-note">Inferential work is calculated on demand in the browser worker, so trajectory interaction and playback remain responsive.</p></article></div>`;
+    <article class="statistics-card"><h3>Method</h3><small>${escapeHtml(data.method)}</small><p class="control-note">Inferential work is calculated on demand in the browser worker, so trajectory interaction and playback remain responsive.</p></article>${auditCard}</div>`;
 }
 
 function renderChoiceSummary(roi) {
@@ -1635,6 +1653,7 @@ function applyDisplayUnits(redraw = true) {
   }
   if (redraw) {
     for (const renderer of spatialRenderers) if (renderer?.data) renderer.draw();
+    if (metricsRenderer?.data) metricsRenderer.draw(false);
   }
 }
 
@@ -1643,6 +1662,7 @@ function applyPlotHostHeight(redraw = true) {
   shell.dataset.plotHeight = value;
   if (value === "auto") shell.style.removeProperty("--plot-host-height");
   else shell.style.setProperty("--plot-host-height", value);
+  updatePanelGridSizing();
   if (redraw) {
     requestAnimationFrame(() => {
       for (const renderer of spatialRenderers) {
@@ -1655,7 +1675,7 @@ function applyPlotHostHeight(redraw = true) {
       for (const renderer of [polarRenderer, headingRenderer, metricsRenderer, roiRenderer,
         velocityHistogram, displacementHistogram]) {
         renderer?.chart?.resize?.({animation: {duration: 0}});
-        renderer?.draw?.();
+        renderer?.draw?.(true);
       }
     });
   }
@@ -1773,7 +1793,7 @@ function setDashboardView(view, save = true) {
   ]);
   const previousView = currentView;
   currentView = allowed.has(view) ? view : "trajectory";
-  polarRenderer.setRadialZoomEnabled?.(currentView === "polar");
+  polarRenderer.setRadialZoomEnabled?.(currentView === "polar" || currentView === "compare");
   const spatial = new Set(["trajectory", "occupancy", "direction", "polar", "transitions", "compare"]);
   const exploreViews = new Set(spatial);
   if (exploreViews.has(currentView)) currentLens = currentView;

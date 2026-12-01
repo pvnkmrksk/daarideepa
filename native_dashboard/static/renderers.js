@@ -346,13 +346,21 @@ function drawPanelRois(ctx, width, height, data, view, visible = true) {
   }
   ctx.setLineDash([]);
   if (data.roiCounts) {
-    ctx.font = "600 9px Inter, system-ui, sans-serif";
+    ctx.font = "600 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, system-ui, sans-serif";
+    ctx.textBaseline = "top";
     for (let panel = 0; panel < data.panelCount; panel += 1) {
       const {left, right, top} = panelPane(layout, panel);
-      ctx.fillStyle = "#315f8c"; ctx.textAlign = "left";
-      ctx.fillText(`L-first ${data.roiCounts.left?.[panel] || 0}`, left + 5, top + 5);
+      const lText = `L-first ${data.roiCounts.left?.[panel] || 0}`;
+      const rText = `R-first ${data.roiCounts.right?.[panel] || 0}`;
+      const lw = ctx.measureText(lText).width + 10;
+      const rw = ctx.measureText(rText).width + 10;
+      ctx.fillStyle = "rgba(255, 255, 255, .86)";
+      ctx.fillRect(left + 7, top + 7, lw, 16);
+      ctx.fillRect(right - 7 - rw, top + 7, rw, 16);
+      ctx.fillStyle = "#265785"; ctx.textAlign = "left";
+      ctx.fillText(lText, left + 12, top + 10);
       ctx.fillStyle = "#a64530"; ctx.textAlign = "right";
-      ctx.fillText(`R-first ${data.roiCounts.right?.[panel] || 0}`, right - 5, top + 5);
+      ctx.fillText(rText, right - 12, top + 10);
     }
   }
   ctx.restore();
@@ -1290,8 +1298,9 @@ export class TrajectoryRenderer extends SpatialBase {
       drawMirrorGuide(this.ctx, this.width, this.height, this.data, this.view, this.mirrorGuide);
       if (!this.cleanMode && this.data.colorScale) {
         const layout = panelLayout(this.width, this.height, this.data.panelCount, this.data.columns);
+        const offsetY = this.data.roiCounts ? 28 : 8;
         for (let panel = 0; panel < this.data.panelCount; panel += 1) {
-          drawSequentialColorbar(this.ctx, panelPane(layout, panel), this.data.colorScale);
+          drawSequentialColorbar(this.ctx, panelPane(layout, panel), this.data.colorScale, {offsetY});
         }
       }
       if (!this.cleanMode && this.data.colorBy === "flight") {
@@ -1548,7 +1557,7 @@ export class HeatmapRenderer extends CanvasSpatialRenderer {
     const layout = panelLayout(this.width, this.height, this.data.panelCount, this.data.columns);
     for (let panel = 0; panel < this.data.panelCount; panel += 1) {
       const pane = this.pane(panel, layout), barH = Math.min(82, pane.height * .18);
-      const bx = pane.right - 27, by = pane.top + 8;
+      const bx = pane.right - 27, by = pane.top + (this.data?.roiCounts ? 28 : 8);
       if (px >= bx - 34 && px <= pane.right && py >= by - 4 && py <= by + barH + 4) return true;
     }
     return false;
@@ -1578,7 +1587,7 @@ export class HeatmapRenderer extends CanvasSpatialRenderer {
       this.ctx.imageSmoothingEnabled = true;
       if (this.valueRange) {
         const barW = 7, barH = Math.min(82, pane.height * .18);
-        const bx = pane.right - 27, by = pane.top + 8;
+        const bx = pane.right - 27, by = pane.top + (this.data?.roiCounts ? 28 : 8);
         const gradient = this.ctx.createLinearGradient(0, by + barH, 0, by);
         for (let stop = 0; stop <= 1; stop += .2) gradient.addColorStop(stop, sequentialColor(stop));
         this.ctx.fillStyle = gradient; this.ctx.fillRect(bx, by, barW, barH);
@@ -2136,8 +2145,8 @@ export class DirectionRenderer extends CanvasSpatialRenderer {
       }
       this.ctx.restore();
     }
-    this.drawSharedOverlays();
     for (let panel = 0; panel < panelCount; panel += 1) drawDirectionFrame(this.ctx, this.pane(panel, layout), this.visualOptions.colorMode);
+    this.drawSharedOverlays();
   }
   drawParticles(now) {
     if (!this.data || !this.view || !this.particleCtx || !this.particles.length) return;

@@ -262,3 +262,61 @@ assert.ok(positions[1][1] < positions[0][1], '+Z must render upward as in record
 native.setDisplayUnits({perData:1,name:'world units'});
 assert.equal(native.displayUnits.name, 'world units', 'Unknown scene scale cannot be labelled centimetres');
 """)
+
+
+def test_polar_live_mean_and_circular_median_recompute_on_visibility_and_wrap():
+    _run_node(r"""
+const data = {
+  panelCount: 1, panelNames: ['Choice'], animalNames: ['A0', 'A1'],
+  angle: [-175, 175, 179, -179, 20, 22, 24, 26],
+  r: [.9, .9, .9, .9, .8, .8, .8, .8],
+  weight: [10, 10, 10, 10, 10, 10, 10, 10],
+  panel: [0, 0, 0, 0, 0, 0, 0, 0],
+  animal: [0, 0, 0, 0, 1, 1, 1, 1],
+  sample: [.1, .2, .3, .4, .1, .2, .3, .4],
+  color: [0, 0, 0, 0, 1, 1, 1, 1],
+  replicate: [1, 2, 3, 4, 5, 6, 7, 8],
+  trial: [1, 2, 3, 4, 1, 2, 3, 4],
+  step: [1, 1, 1, 1, 1, 1, 1, 1],
+  populationAngle: [0], populationR: [0], mode: 'vectors',
+};
+const chart = renderer(charts.EChartsPolarRenderer, data);
+chart.radialMax = 1;
+// Only A0 visible: angles cluster around +/-180 seam, NOT 0°
+chart.animalVisibility = [true, false];
+const onlyA0 = chart.option();
+const meanA0 = onlyA0.series.find(s => s.name === 'Population mean' && s.type === 'scatter').data[0].value[1];
+const medA0 = onlyA0.series.find(s => s.name === 'Circular median' && s.type === 'scatter').data[0].value[1];
+assert.ok(Math.abs(meanA0) > 175, `Expected seam mean near +/-180, got ${meanA0}`);
+assert.ok(Math.abs(medA0) > 175, `Expected seam median near +/-180, got ${medA0}`);
+// Only A1 visible: angles cluster around 23°
+chart.animalVisibility = [false, true];
+const onlyA1 = chart.option();
+const meanA1 = onlyA1.series.find(s => s.name === 'Population mean' && s.type === 'scatter').data[0].value[1];
+const medA1 = onlyA1.series.find(s => s.name === 'Circular median' && s.type === 'scatter').data[0].value[1];
+assert.ok(Math.abs(meanA1 - 23) < 2, `Expected mean near 23, got ${meanA1}`);
+assert.ok(Math.abs(medA1 - 23) < 2, `Expected median near 23, got ${medA1}`);
+""")
+
+
+def test_metrics_boxplot_median_updates_on_visibility_and_tortuosity_not_zero_locked():
+    _run_node(r"""
+const data = {
+  panelCount: 1, panelNames: ['P0'], animalNames: ['A0', 'A1'],
+  panel: [0, 0, 0, 0, 0, 0], animal: [0, 0, 0, 1, 1, 1],
+  distance: [10, 20, 30, 100, 200, 300],
+  displacement: [8, 16, 24, 80, 160, 240],
+  speed: [1, 2, 3, 10, 20, 30],
+  tortuosity: [1.01, 1.02, 1.03, 1.04, 1.05, 1.06],
+  replicate: [1, 2, 3, 4, 5, 6], trial: [1, 2, 3, 1, 2, 3], step: [1, 1, 1, 1, 1, 1],
+};
+const chart = renderer(charts.EChartsMetricsRenderer, data);
+chart.animalVisibility = [true, true];
+const allOpt = chart.option();
+assert.equal(allOpt.yAxis[0].min, undefined, 'Y axis must not hard-lock min: 0');
+assert.ok(allOpt.dataZoom[3].startValue >= 1, `Tortuosity lower zoom must start >= 1, got ${allOpt.dataZoom[3].startValue}`);
+assert.equal(allOpt.series.find(s => s.type === 'boxplot' && s.yAxisIndex === 0).data[0][2], 65);
+chart.animalVisibility = [true, false];
+const a0Opt = chart.option();
+assert.equal(a0Opt.series.find(s => s.type === 'boxplot' && s.yAxisIndex === 0).data[0][2], 20);
+""")
