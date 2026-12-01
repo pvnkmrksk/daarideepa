@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import atexit
+from collections import OrderedDict
 import gzip
 import logging
 import os
 from pathlib import Path
+import re
+import shutil
+import tempfile
+import threading
 import time
 from typing import Any
+import uuid
 
 from flask import Flask, Response, jsonify, request, send_from_directory, redirect
 
@@ -22,6 +29,97 @@ _DROP_PRUNE = {
     ".git", "node_modules", ".venv", "venv", "__pycache__", ".next",
     "dist", "build", ".cache", "Library", ".Trash",
 }
+_DROP_ALLOWED_SUFFIXES = (".csv", ".csv.gz", ".json")
+_STAGED_DROPS_MAX = 3
+_STAGED_DROPS: "OrderedDict[str, tuple[str, str]]" = OrderedDict()
+_STAGED_DROPS_LOCK = threading.RLock()
+
+
+def _cleanup_all_staged_drops() -> None:
+    with _STAGED_DROPS_LOCK:
+        for _, (stage_root, _) in list(_STAGED_DROPS.items()):
+            shutil.rmtree(stage_root, ignore_errors=True)
+        _STAGED_DROPS.clear()
+
+
+atexit.register(_cleanup_all_staged_drops)
+
+
+def _safe_drop_label(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._ -]+", "_", str(value or "").strip()).strip(" ._")
+    return (cleaned or "dropped-data")[:80]
+
+
+def _safe_relative_drop_path(raw_path: str, fallback_folder: str) -> list[str] | None:
+    text = str(raw_path or "").replace("\\", "/").strip()
+    if not text or not text.lower().endswith(_DROP_ALLOWED_SUFFIXES):
+        return None
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    if not parts:
+        return None
+    if any(part == ".." or ":" in part or "\x00" in part for part in parts):
+        return None
+    if len(parts) == 1:
+        parts = [fallback_folder, parts[0]]
+    return parts
+
+
+def _resolve_drop_handle(pattern: str) -> str:
+    text = str(pattern or "").strip()
+    if not text.startswith("drop://"):
+        return text
+    token = text[len("drop://"):].split("/", 1)[0]
+    with _STAGED_DROPS_LOCK:
+        entry = _STAGED_DROPS.get(token)
+        if not entry:
+            raise NativeDatasetError(
+                "That dropped session expired when the server restarted. Drop the folder or files again."
+            )
+        _STAGED_DROPS.move_to_end(token)
+        return entry[1]
+
+
+def _stage_uploaded_drop(folder_hint: str, uploads: list[Any], rel_paths: list[str]) -> tuple[str, str, int, int]:
+    """Stage dropped/picked CSV + JSON files into an isolated temp directory."""
+
+    safe_label = _safe_drop_label(folder_hint)
+    stage_root = tempfile.mkdtemp(prefix="daarideepa-drop-")
+    resolved_root = Path(stage_root).resolve()
+    csv_count = 0
+    json_count = 0
+    top_folders: set[str] = set()
+    try:
+        for index, storage in enumerate(uploads):
+            raw_path = rel_paths[index] if index < len(rel_paths) and rel_paths[index] else (storage.filename or "")
+            parts = _safe_relative_drop_path(raw_path, safe_label)
+            if not parts:
+                continue
+            target = (resolved_root.joinpath(*parts)).resolve()
+            if os.path.commonpath((str(resolved_root), str(target))) != str(resolved_root):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            storage.save(str(target))
+            top_folders.add(parts[0])
+            lower = parts[-1].lower()
+            if lower.endswith((".csv", ".csv.gz")):
+                csv_count += 1
+            elif lower.endswith(".json"):
+                json_count += 1
+        if csv_count == 0:
+            raise NativeDatasetError("No .csv or .csv.gz files were found in the dropped items.")
+        load_dir = str(resolved_root / next(iter(top_folders))) if len(top_folders) == 1 else str(resolved_root)
+        label = next(iter(top_folders)) if len(top_folders) == 1 else safe_label
+        token = uuid.uuid4().hex[:10]
+        handle = f"drop://{token}/{label}"
+        with _STAGED_DROPS_LOCK:
+            _STAGED_DROPS[token] = (stage_root, load_dir)
+            while len(_STAGED_DROPS) > _STAGED_DROPS_MAX:
+                _, (old_root, _) = _STAGED_DROPS.popitem(last=False)
+                shutil.rmtree(old_root, ignore_errors=True)
+        return handle, load_dir, csv_count, json_count
+    except Exception:
+        shutil.rmtree(stage_root, ignore_errors=True)
+        raise
 
 
 def _drop_search_roots() -> list[str]:
@@ -150,24 +248,58 @@ def create_native_app(default_source: str = "", *, telemetry: str = "", telemetr
     @app.post("/api/load")
     def api_load():
         payload = request.get_json(silent=True) or {}
-        pattern = str(payload.get("source") or "").strip()
+        raw_pattern = str(payload.get("source") or "").strip()
         started = time.perf_counter()
         try:
+            pattern = _resolve_drop_handle(raw_pattern)
             dataset = load_native_dataset(pattern)
         except NativeDatasetError as exc:
             return jsonify({"error": str(exc)}), 400
         except Exception as exc:  # terminal gets the diagnostic, UI gets clarity
-            LOGGER.exception("native.load_failed source=%r", pattern)
+            LOGGER.exception("native.load_failed source=%r", raw_pattern)
             return jsonify({"error": f"Loading failed: {exc}"}), 500
         LOGGER.info(
             "native.load_ready source=%r rows=%d bytes=%d seconds=%.3f",
-            pattern,
+            raw_pattern,
             dataset.header["counts"]["retainedRows"],
             len(dataset.binary),
             time.perf_counter() - started,
         )
         response = _binary_response(dataset.binary)
         response.headers["X-Dataset-Id"] = dataset.dataset_id
+        return response
+
+    @app.post("/api/load-files")
+    def api_load_files():
+        uploads = request.files.getlist("files")
+        rel_paths = request.form.getlist("paths")
+        folder_hint = str(request.form.get("folder") or "").strip()
+        started = time.perf_counter()
+        if not uploads:
+            return jsonify({"error": "No files were received from that drop."}), 400
+        try:
+            handle, load_dir, csv_count, json_count = _stage_uploaded_drop(
+                folder_hint, uploads, rel_paths
+            )
+            dataset = load_native_dataset(load_dir)
+        except NativeDatasetError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            LOGGER.exception("native.load_files_failed folder=%r", folder_hint)
+            return jsonify({"error": f"Loading dropped files failed: {exc}"}), 500
+        LOGGER.info(
+            "native.load_files_ready handle=%r csvs=%d jsons=%d rows=%d bytes=%d seconds=%.3f",
+            handle,
+            csv_count,
+            json_count,
+            dataset.header["counts"]["retainedRows"],
+            len(dataset.binary),
+            time.perf_counter() - started,
+        )
+        response = _binary_response(dataset.binary)
+        response.headers["X-Dataset-Id"] = dataset.dataset_id
+        response.headers["X-Resolved-Source"] = handle
+        response.headers["X-Source-Label"] = folder_hint or Path(load_dir).name
         return response
 
     @app.post("/api/resolve-drop")

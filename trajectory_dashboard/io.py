@@ -8,6 +8,7 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 import numpy as np
 import pandas as pd
@@ -71,6 +72,30 @@ class TrajectoryDataset:
     pattern: str
 
 
+def _normalize_source_pattern(pattern: str) -> str:
+    """Normalize pasted paths, quotes, file:// URIs, ~ home prefixes, and escaped spaces."""
+
+    text = str(pattern or "").strip()
+    if not text:
+        return ""
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        text = text[1:-1].strip()
+    if text.lower().startswith("file://"):
+        parsed = urlparse(text)
+        decoded = unquote(parsed.path or "")
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            decoded = f"//{parsed.netloc}{decoded}"
+        elif os.name == "nt" and len(decoded) >= 3 and decoded[0] == "/" and decoded[2] == ":":
+            decoded = decoded[1:]
+        text = decoded
+    text = os.path.expanduser(text)
+    if not os.path.exists(text) and "\\ " in text:
+        unescaped = re.sub(r"\\([ ()'\"&;,])", r"\1", text)
+        if os.path.exists(unescaped):
+            text = unescaped
+    return text
+
+
 def find_csv_files(pattern: str) -> list[str]:
     """Resolve a file, folder, or glob into CSV file paths.
 
@@ -80,7 +105,7 @@ def find_csv_files(pattern: str) -> list[str]:
     glob semantics.
     """
 
-    pattern = str(pattern or "").strip()
+    pattern = _normalize_source_pattern(pattern)
     if not pattern:
         return []
     if os.path.isfile(pattern):

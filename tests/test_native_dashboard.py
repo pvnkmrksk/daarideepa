@@ -452,3 +452,77 @@ def test_native_url_state_is_parseable_without_starting_the_dashboard():
     assert recipe.state["groupBy"] == "scene"
     assert recipe.state["filters"] == {"config": [0]}
     assert recipe.state["angleSource"] == "orientation"
+
+
+def test_load_files_ingests_dropped_folder_with_json_from_any_location(tmp_path):
+    """Direct-ingest /api/load-files works regardless of cwd or TRAJ_DATA_ROOT."""
+    import io
+    import json
+    import struct
+
+    folder = tmp_path / "External Experiment"
+    folder.mkdir()
+    csv_path = folder / "session_VR1_.csv"
+    _write_csv(csv_path, 0)
+    roi_cfg = {
+        "objects": [
+            {"type": "Post", "position": {"x": -4.0, "y": 0.0, "z": 6.0}},
+            {"type": "Post", "position": {"x": 4.0, "y": 0.0, "z": 6.0}},
+        ]
+    }
+    json_bytes = json.dumps(roi_cfg).encode("utf-8")
+
+    client = create_native_app().test_client()
+    response = client.post(
+        "/api/load-files",
+        data={
+            "folder": "External Experiment",
+            "paths": [
+                "External Experiment/session_VR1_.csv",
+                "External Experiment/Choice_Test.json",
+            ],
+            "files": [
+                (io.BytesIO(csv_path.read_bytes()), "session_VR1_.csv"),
+                (io.BytesIO(json_bytes), "Choice_Test.json"),
+            ],
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200
+    resolved_handle = response.headers.get("X-Resolved-Source", "")
+    assert resolved_handle.startswith("drop://")
+    header_len = struct.unpack("<I", response.data[:4])[0]
+    header = json.loads(response.data[4:4 + header_len])
+    assert header["counts"]["files"] == 1
+    assert header["counts"]["retainedRows"] == 6
+    assert header["categories"]["folder"] == ["External Experiment"]
+    assert "Choice_Test.json" in header["rois"]
+
+    # Reloading the returned drop:// handle via /api/load also succeeds.
+    reload_resp = client.post("/api/load", json={"source": resolved_handle})
+    assert reload_resp.status_code == 200
+
+
+def test_find_csv_files_normalizes_quotes_file_uri_and_escaped_spaces(tmp_path):
+    folder = tmp_path / "My Experiment"
+    folder.mkdir()
+    csv_path = folder / "session_VR1_.csv"
+    _write_csv(csv_path, 0)
+
+    assert find_csv_files(f'"{folder}"') == [str(csv_path)]
+    assert find_csv_files(f"'{folder}'") == [str(csv_path)]
+    assert find_csv_files(folder.as_uri()) == [str(csv_path)]
+    assert find_csv_files(str(folder).replace(" ", "\\ ")) == [str(csv_path)]
+
+
+def test_live_only_blocks_load_files():
+    import io
+
+    client = create_native_app(live_only=True).test_client()
+    response = client.post(
+        "/api/load-files",
+        data={"folder": "x", "paths": ["x/a.csv"], "files": [(io.BytesIO(b"a,b\n1,2\n"), "a.csv")]},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 403

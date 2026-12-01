@@ -264,6 +264,7 @@ def install_live_routes(
     def live_only_boundary():
         if live_only and request.path in {
             "/api/load",
+            "/api/load-files",
             "/api/resolve-drop",
             "/native-config.json",
         }:

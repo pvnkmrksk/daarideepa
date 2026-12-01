@@ -248,7 +248,7 @@
 
     <main class="workspace" id="workspace">
       <nav class="view-rail" aria-label="Analysis views">
-        <button class="icon-button rail-menu" id="controls-toggle" type="button" aria-expanded="false" aria-controls="analysis-sidebar" aria-label="Open analysis controls">☰</button>
+        <button class="rail-action rail-menu" id="controls-toggle" type="button" aria-expanded="false" aria-controls="analysis-sidebar" aria-label="Open analysis controls"><span class="rail-menu-icon" aria-hidden="true">☰</span><span class="rail-menu-label">Controls</span></button>
         <div class="rail-brand" aria-label="daarideepa"><img class="rail-brand-logo" src="/static/daarideepa.png" alt=""><b>daarideepa</b></div>
         <button class="icon-button rail-step" id="view-prev" type="button" aria-label="Previous view">‹</button>
         <div class="view-rail-track" title="Scroll here or use ↑/↓ to move between workspaces. Within Explore, use ←/→ for Paths, Occupancy, Flow, Polar, Transitions, and Overview.">
@@ -262,6 +262,7 @@
           <button type="button" data-view-button="diagnostics">Diagnostics</button>
         </div>
         <button class="icon-button rail-step" id="view-next" type="button" aria-label="Next view">›</button>
+        <div class="workspace-kpi" id="workspace-kpi" aria-live="polite" title="Currently visible trials, animals, and retained samples"></div>
         <div class="rail-context" aria-live="polite"><b id="view-title">Paths</b><span id="view-subtitle">Spatial trajectories</span></div>
         <button class="rail-action curtain-action" id="curtain-toggle" type="button" aria-expanded="false" aria-controls="curtain-palette" aria-keyshortcuts="C" title="Curtain observer (C): add, select, combine, resize, or delete shared spatial rings"><span class="curtain-icon" aria-hidden="true"></span>Curtain</button>
         <details class="source-popover" id="source-popover">
@@ -269,10 +270,16 @@
           <form class="source-form" id="source-form">
             <label for="source-input">CSV, folder, or recursive glob</label>
             <div class="source-row">
-              <input id="source-input" name="source" autocomplete="off" placeholder="Drop a folder, or enter its path">
+              <input id="source-input" name="source" autocomplete="off" placeholder="Drop any folder or CSVs, or paste a path">
               <button class="primary" id="load-button" type="submit">Load</button>
             </div>
-            <button class="quiet" id="load-demo-button" type="button">Load sample</button>
+            <div class="source-actions">
+              <button class="quiet" id="choose-folder-button" type="button">Choose folder…</button>
+              <button class="quiet" id="choose-files-button" type="button">Choose CSVs…</button>
+              <button class="quiet" id="load-demo-button" type="button">Load sample</button>
+            </div>
+            <input id="folder-picker" type="file" webkitdirectory multiple hidden>
+            <input id="files-picker" type="file" accept=".csv,.gz,.json" multiple hidden>
           </form>
         </details>
         <details class="source-popover live-controls" id="live-controls" hidden>
@@ -308,7 +315,8 @@
           <small id="status-detail">Load the sample from Source, enter a path, or drop a folder here.</small>
           <progress id="load-progress" max="100" value="0" hidden aria-label="Dataset loading progress"></progress>
         </div>
-        <button class="rail-action" id="download-plot-button" type="button">PNG</button>
+        <button class="rail-action" id="rail-clean-button" type="button" title="Toggle distraction-free clean presentation view">Clean</button>
+        <button class="rail-action primary-outline" id="download-plot-button" type="button" title="Download high-resolution talk-ready PNG">PNG</button>
       </nav>
 
       <section class="tool-palette curtain-palette" id="curtain-palette" hidden aria-label="Curtain-ring observer">
@@ -339,6 +347,7 @@
           <label class="overview-mode">Overview<select id="overview-grouping" aria-label="Overview detail">
             <option value="pooled">Pooled · 4 views</option><option value="panels" selected>All panels × 4</option>
           </select></label>
+          <button class="hud-action" id="hud-reset-view" type="button" disabled title="Reset pan and zoom across all spatial views">↺ Reset view</button>
           <span class="curtain-state" id="curtain-state" hidden>Curtain off</span>
           <button id="ring-quick-add" type="button" hidden aria-hidden="true" tabindex="-1">Add</button>
           <button id="ring-quick-delete" type="button" hidden aria-hidden="true" tabindex="-1">Delete</button>
@@ -383,16 +392,27 @@
           <div><span class="section-kicker">Spatial density</span><h2>Occupancy</h2></div>
         </div>
         <div class="plot-card">
-          <details class="context-settings"><summary>Heatmap settings</summary><div class="context-settings-panel inline-controls">
-            <label>Metric<select id="heat-metric"><option value="time">Seconds</option><option value="count">Samples</option><option value="percent">Percent</option></select></label>
-            <label>Scale<select id="heat-scale"><option value="linear">Linear</option><option value="log">Log</option></select></label>
-            <label>Colour limits<select id="heat-range-mode"><option value="percentile">Percentiles</option><option value="absolute">Values</option></select></label>
-            <label>Colour min<input id="heat-cmin" type="number" step="0.1" value="0"></label>
-            <label>Colour max<input id="heat-cmax" type="number" step="0.1" value="99"></label>
-            <label>Grid size<input id="bin-size" data-scope="spatial" type="number" min="0" step="0.01" placeholder="Auto"></label>
-            <label>Central %<input id="bound-percent" data-scope="spatial" type="number" min="50" max="100" value="98"></label>
-            <label class="check" title="On: the origin is the centre of one cell. Off: the origin is the shared corner of four cells."><input id="grid-center-origin" data-scope="spatial" type="checkbox" checked> Centre a cell on origin</label>
-          </div></details>
+          <div class="lens-toolbar">
+            <div class="quick-pills" data-sync-select="heat-metric" role="group" aria-label="Occupancy metric">
+              <button type="button" data-value="time" class="active">Seconds</button>
+              <button type="button" data-value="count">Samples</button>
+              <button type="button" data-value="percent">Percent</button>
+            </div>
+            <div class="quick-pills" data-sync-select="heat-scale" role="group" aria-label="Occupancy scale">
+              <button type="button" data-value="linear" class="active">Linear</button>
+              <button type="button" data-value="log">Log</button>
+            </div>
+            <details class="context-settings"><summary>Heatmap settings</summary><div class="context-settings-panel inline-controls">
+              <label>Metric<select id="heat-metric"><option value="time">Seconds</option><option value="count">Samples</option><option value="percent">Percent</option></select></label>
+              <label>Scale<select id="heat-scale"><option value="linear">Linear</option><option value="log">Log</option></select></label>
+              <label>Colour limits<select id="heat-range-mode"><option value="percentile">Percentiles</option><option value="absolute">Values</option></select></label>
+              <label>Colour min<input id="heat-cmin" type="number" step="0.1" value="0"></label>
+              <label>Colour max<input id="heat-cmax" type="number" step="0.1" value="99"></label>
+              <label>Grid size<input id="bin-size" data-scope="spatial" type="number" min="0" step="0.01" placeholder="Auto"></label>
+              <label>Central %<input id="bound-percent" data-scope="spatial" type="number" min="50" max="100" value="98"></label>
+              <label class="check" title="On: the origin is the centre of one cell. Off: the origin is the shared corner of four cells."><input id="grid-center-origin" data-scope="spatial" type="checkbox" checked> Centre a cell on origin</label>
+            </div></details>
+          </div>
           <div class="plot-host" id="heatmap-plot" aria-label="Occupancy heatmap"></div>
         </div>
       </article>
@@ -402,19 +422,29 @@
           <div><span class="section-kicker">Circular mean by cell</span><h2>Local direction field</h2></div>
         </div>
         <div class="plot-card">
-          <details class="context-settings"><summary>Flow settings</summary><div class="context-settings-panel inline-controls flow-controls">
-            <label>Direction source<select id="angle-source" data-scope="movement" title="Body orientation uses the recorded facing angle; movement heading uses successive X/Z positions."><option value="orientation">Body orientation</option><option value="movement">Movement heading</option></select></label>
-            <label>Abundance<select id="flow-metric"><option value="count">Samples</option><option value="time">Seconds</option></select></label>
-            <label>Colour encoding<select id="flow-color-mode" title="Direction uses a perceptually balanced cyclic hue; neutral removes hue as an encoding."><option value="direction">Direction hue</option><option value="neutral">Neutral</option></select></label>
-            <label>Particle motion<select id="flow-velocity-mode" title="Illustrative motion emphasizes abundance and directedness; measured velocity uses the recorded mean velocity per cell."><option value="illustrative" selected>Illustrative</option><option value="measured">Measured velocity</option></select></label>
-            <label>Limits<select id="flow-range-mode"><option value="percentile">Percentiles</option><option value="absolute">Values</option></select></label>
-            <label>Minimum<input id="flow-cmin" type="number" step="0.1" value="0"></label>
-            <label>Maximum<input id="flow-cmax" type="number" step="0.1" value="99"></label>
-            <label title="Particle births per occupied cell, scaled by abundance.">Emission density<input id="particle-rate" type="range" min="0.2" max="3" step="0.1" value="1"></label>
-            <label title="Visible history, constrained to roughly one local grid cell.">Trail persistence<input id="trail-length" type="range" min="0.25" max="3" step="0.05" value="1"></label>
-            <label title="Display-time multiplier; it does not change the underlying measured direction or velocity.">Playback speed<input id="flow-speed" type="range" min="0.25" max="3" step="0.05" value="1"></label>
-            <label title="Scales angular spread inferred from resultant length R (R near 1 is aligned; R near 0 is diffuse).">Angular spread<input id="flow-variability" type="range" min="0" max="2" step="0.05" value="1"></label>
-          </div></details>
+          <div class="lens-toolbar">
+            <div class="quick-pills" data-sync-select="angle-source" role="group" aria-label="Direction source">
+              <button type="button" data-value="orientation" class="active">Body orientation</button>
+              <button type="button" data-value="movement">Movement heading</button>
+            </div>
+            <div class="quick-pills" data-sync-select="flow-color-mode" role="group" aria-label="Flow colour encoding">
+              <button type="button" data-value="direction" class="active">Direction hue</button>
+              <button type="button" data-value="neutral">Neutral</button>
+            </div>
+            <details class="context-settings"><summary>Flow settings</summary><div class="context-settings-panel inline-controls flow-controls">
+              <label>Direction source<select id="angle-source" data-scope="movement" title="Body orientation uses the recorded facing angle; movement heading uses successive X/Z positions."><option value="orientation">Body orientation</option><option value="movement">Movement heading</option></select></label>
+              <label>Abundance<select id="flow-metric"><option value="count">Samples</option><option value="time">Seconds</option></select></label>
+              <label>Colour encoding<select id="flow-color-mode" title="Direction uses a perceptually balanced cyclic hue; neutral removes hue as an encoding."><option value="direction">Direction hue</option><option value="neutral">Neutral</option></select></label>
+              <label>Particle motion<select id="flow-velocity-mode" title="Illustrative motion emphasizes abundance and directedness; measured velocity uses the recorded mean velocity per cell."><option value="illustrative" selected>Illustrative</option><option value="measured">Measured velocity</option></select></label>
+              <label>Limits<select id="flow-range-mode"><option value="percentile">Percentiles</option><option value="absolute">Values</option></select></label>
+              <label>Minimum<input id="flow-cmin" type="number" step="0.1" value="0"></label>
+              <label>Maximum<input id="flow-cmax" type="number" step="0.1" value="99"></label>
+              <label title="Particle births per occupied cell, scaled by abundance.">Emission density<input id="particle-rate" type="range" min="0.2" max="3" step="0.1" value="1"></label>
+              <label title="Visible history, constrained to roughly one local grid cell.">Trail persistence<input id="trail-length" type="range" min="0.25" max="3" step="0.05" value="1"></label>
+              <label title="Display-time multiplier; it does not change the underlying measured direction or velocity.">Playback speed<input id="flow-speed" type="range" min="0.25" max="3" step="0.05" value="1"></label>
+              <label title="Scales angular spread inferred from resultant length R (R near 1 is aligned; R near 0 is diffuse).">Angular spread<input id="flow-variability" type="range" min="0" max="2" step="0.05" value="1"></label>
+            </div></details>
+          </div>
           <div class="plot-host" id="direction-plot" aria-label="Local direction field"></div>
         </div>
       </article>
@@ -425,11 +455,26 @@
           <div class="section-summary" id="polar-summary"></div>
         </div>
         <div class="plot-card">
-          <details class="context-settings"><summary>Polar display</summary><div class="context-settings-panel inline-controls">
-            <label>Direction source<select id="polar-angle-source" data-scope="movement" title="Body orientation uses the recorded facing angle; movement heading uses successive X/Z positions."><option value="orientation">Body orientation</option><option value="movement">Movement heading</option></select></label>
-            <label>Representation<select id="polar-mode" data-scope="polar"><option value="vectors">Resultant vectors</option><option value="histogram">Resultant histogram</option><option value="density">All-heading density</option></select></label>
-            <small class="span-two">The direction source applies to resultants, the R filter, all-heading density, flow, heading plots, and circular statistics. Vectors summarize each replicate.</small>
-          </div></details>
+          <div class="lens-toolbar">
+            <div class="quick-pills" data-sync-select="polar-mode" role="group" aria-label="Polar representation">
+              <button type="button" data-value="vectors" class="active">Vectors</button>
+              <button type="button" data-value="histogram">Histogram</button>
+              <button type="button" data-value="density">Density</button>
+            </div>
+            <div class="quick-pills" data-sync-select="polar-angle-source" role="group" aria-label="Polar angle source">
+              <button type="button" data-value="orientation" class="active">Body</button>
+              <button type="button" data-value="movement">Movement</button>
+            </div>
+            <div class="quick-pills" data-sync-select="stats-unit" role="group" aria-label="Statistical unit">
+              <button type="button" data-value="trial" class="active">Trial</button>
+              <button type="button" data-value="animal">Animal</button>
+            </div>
+            <details class="context-settings"><summary>Polar display</summary><div class="context-settings-panel inline-controls">
+              <label>Direction source<select id="polar-angle-source" data-scope="movement" title="Body orientation uses the recorded facing angle; movement heading uses successive X/Z positions."><option value="orientation">Body orientation</option><option value="movement">Movement heading</option></select></label>
+              <label>Representation<select id="polar-mode" data-scope="polar"><option value="vectors">Resultant vectors</option><option value="histogram">Resultant histogram</option><option value="density">All-heading density</option></select></label>
+              <small class="span-two">The direction source applies to resultants, the R filter, all-heading density, flow, heading plots, and circular statistics. Vectors summarize each replicate.</small>
+            </div></details>
+          </div>
           <div class="plot-host" id="polar-plot" aria-label="Polar direction plot"></div>
         </div>
       </article>
@@ -437,15 +482,25 @@
       <article class="lens-panel" id="transitions-section" data-view="transitions">
         <div class="section-heading"><div><span class="section-kicker">Cell entry outcomes</span><h2>Transition observer</h2></div></div>
         <div class="plot-card">
-          <details class="context-settings"><summary>Transition settings</summary><div class="context-settings-panel inline-controls transition-controls">
-            <label>Outcome<select id="transition-outcome"><option value="crossed">Crossed opposite half</option><option value="ended">Ended opposite half</option></select></label>
-            <label>Display<select id="transition-display"><option value="fraction">Fraction</option><option value="count">Count</option></select></label>
-            <label>Minimum support<input id="transition-support" type="number" min="1" step="1" value="5"></label>
-            <label>Split axis<select id="transition-axis"><option value="z">Z · forward/back</option><option value="x">X · left/right</option></select></label>
-            <label><span id="transition-split-label">Split Z</span><input id="transition-split" type="number" step="0.1" placeholder="Auto" title="Coordinate dividing the two spatial halves; Auto estimates it from trial starts."></label>
-            <label>Selected path width<input id="transition-path-width" type="range" min="0.4" max="4" step="0.1" value="1.4"></label>
-            <label>Selected path opacity<input id="transition-path-opacity" type="range" min="0.05" max="1" step="0.05" value="0.42"></label>
-          </div></details>
+          <div class="lens-toolbar">
+            <div class="quick-pills" data-sync-select="transition-outcome" role="group" aria-label="Transition outcome">
+              <button type="button" data-value="crossed" class="active">Crossed opposite</button>
+              <button type="button" data-value="ended">Ended opposite</button>
+            </div>
+            <div class="quick-pills" data-sync-select="transition-display" role="group" aria-label="Transition metric">
+              <button type="button" data-value="fraction" class="active">Fraction (%)</button>
+              <button type="button" data-value="count">Count (n)</button>
+            </div>
+            <details class="context-settings"><summary>Transition settings</summary><div class="context-settings-panel inline-controls transition-controls">
+              <label>Outcome<select id="transition-outcome"><option value="crossed">Crossed opposite half</option><option value="ended">Ended opposite half</option></select></label>
+              <label>Display<select id="transition-display"><option value="fraction">Fraction</option><option value="count">Count</option></select></label>
+              <label>Minimum support<input id="transition-support" type="number" min="1" step="1" value="5"></label>
+              <label>Split axis<select id="transition-axis"><option value="z">Z · forward/back</option><option value="x">X · left/right</option></select></label>
+              <label><span id="transition-split-label">Split Z</span><input id="transition-split" type="number" step="0.1" placeholder="Auto" title="Coordinate dividing the two spatial halves; Auto estimates it from trial starts."></label>
+              <label>Selected path width<input id="transition-path-width" type="range" min="0.4" max="4" step="0.1" value="1.4"></label>
+              <label>Selected path opacity<input id="transition-path-opacity" type="range" min="0.05" max="1" step="0.05" value="0.42"></label>
+            </div></details>
+          </div>
           <div class="plot-host" id="transition-plot" aria-label="Transition probability observer"></div>
         </div>
       </article>
@@ -455,11 +510,18 @@
       <section class="plot-section" id="heading-section">
         <div class="section-heading">
           <div><span class="section-kicker">Signed angle</span><h2>Heading over local time</h2></div>
-          <details class="context-settings"><summary>Heading settings</summary><div class="context-settings-panel inline-controls">
-            <label>Representation<select id="heading-mode" data-scope="heading"><option value="trial">Trial traces</option><option value="mean">Animal circular mean</option><option value="density">Time × heading heatmap</option></select></label>
-            <label>Time bin (s)<input id="heading-bin" data-scope="heading" type="number" min="0.05" step="0.05" value="2"></label>
-            <label>Angle sectors<input id="heading-sectors" data-scope="heading" type="number" min="12" max="72" step="4" value="36"></label>
-          </div></details>
+          <div class="section-actions">
+            <div class="quick-pills" data-sync-select="heading-mode" role="group" aria-label="Heading representation">
+              <button type="button" data-value="trial" class="active">Trial traces</button>
+              <button type="button" data-value="mean">Animal mean</button>
+              <button type="button" data-value="density">Time × heading</button>
+            </div>
+            <details class="context-settings"><summary>Heading settings</summary><div class="context-settings-panel inline-controls">
+              <label>Representation<select id="heading-mode" data-scope="heading"><option value="trial">Trial traces</option><option value="mean">Animal circular mean</option><option value="density">Time × heading heatmap</option></select></label>
+              <label>Time bin (s)<input id="heading-bin" data-scope="heading" type="number" min="0.05" step="0.05" value="2"></label>
+              <label>Angle sectors<input id="heading-sectors" data-scope="heading" type="number" min="12" max="72" step="4" value="36"></label>
+            </div></details>
+          </div>
         </div>
         <div class="plot-card"><div class="plot-host" id="heading-plot" aria-label="Heading over time"></div></div>
       </section>
@@ -468,7 +530,13 @@
         <div class="section-heading">
           <div><span class="section-kicker">Target interaction</span><h2>Target outcomes</h2></div>
           <div class="section-summary" id="roi-summary">Target geometry is loaded from the scene configs.</div>
-          <button class="compact" id="download-choice-button" type="button" disabled>Export counts · CSV</button>
+          <div class="section-actions">
+            <div class="quick-pills" data-sync-select="stats-unit" role="group" aria-label="Statistical unit">
+              <button type="button" data-value="trial" class="active">Trial</button>
+              <button type="button" data-value="animal">Animal</button>
+            </div>
+            <button class="compact" id="download-choice-button" type="button" disabled>Export counts · CSV</button>
+          </div>
         </div>
         <div class="choice-summary" id="roi-choice-summary" role="region" aria-label="Left and right first-reach counts and binomial statistics"><div class="analysis-empty">Load data with target geometry to inspect left and right reaches.</div></div>
         <div class="plot-card"><div class="plot-host tall" id="roi-plot" aria-label="ROI outcome diagnostics"></div></div>
@@ -496,7 +564,13 @@
       <section class="plot-section" id="metrics-section">
         <div class="section-heading">
           <div><span class="section-kicker">Exact segment summaries</span><h2>Trial metrics</h2></div>
-          <div class="legend-note">Distance · displacement · speed · tortuosity<br><span class="distribution-note">p99 display limits · full-data statistics</span></div>
+          <div class="section-actions">
+            <div class="quick-pills" data-sync-select="stats-unit" role="group" aria-label="Statistical unit">
+              <button type="button" data-value="trial" class="active">Trial unit</button>
+              <button type="button" data-value="animal">Animal unit</button>
+            </div>
+            <div class="legend-note">Distance · displacement · speed · tortuosity<br><span class="distribution-note">p99 display limits · full-data statistics</span></div>
+          </div>
         </div>
         <div class="plot-card"><div class="plot-host tall" id="metrics-plot" aria-label="Trial metric distributions"></div></div>
       </section>
@@ -522,8 +596,8 @@
   <div class="drop-overlay" id="drop-overlay" hidden>
     <div class="drop-panel">
       <span class="drop-icon" aria-hidden="true">↓</span>
-      <b>Drop the trajectory folder anywhere</b>
-      <small>Nested CSV files will be found and loaded automatically.</small>
+      <b>Drop any folder or CSV files anywhere</b>
+      <small>Works from any drive or folder — nested CSVs and config JSONs load automatically.</small>
     </div>
   </div>
   <script src="/static/vendor/echarts.min.js"></script>

@@ -271,9 +271,19 @@ function drawPanelChrome(ctx, width, height, data, view, options = {}) {
     ctx.strokeStyle = "rgba(24,34,31,.14)";
     ctx.lineWidth = 1;
     ctx.strokeRect(left + .5, top + .5, right - left - 1, bottom - top - 1);
-    ctx.fillStyle = "#27332f";
-    const title = data?.panelNames?.[panel] || "All data";
-    ctx.fillText(String(title).slice(0, 42), left + 3, Math.max(pane.cellTop + 3, top - 18));
+    ctx.fillStyle = "#162420";
+    const title = String(data?.panelNames?.[panel] || "All data").slice(0, 42);
+    const titleY = Math.max(pane.cellTop + 3, top - 19);
+    ctx.fillText(title, left + 3, titleY);
+    const panelN = data?.panelCounts?.[panel];
+    if (Number.isFinite(panelN)) {
+      const titleW = ctx.measureText(title).width;
+      ctx.save();
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillStyle = "#5f746d";
+      ctx.fillText(`n=${panelN.toLocaleString("en-US")}`, left + 3 + titleW + 8, titleY + 1.5);
+      ctx.restore();
+    }
     if (view && !options.hideTicks) {
       const scale = displayUnits.perData;
       ctx.font = "9px ui-monospace, SFMono-Regular, monospace";
@@ -350,14 +360,19 @@ function drawPanelRois(ctx, width, height, data, view, visible = true) {
     ctx.textBaseline = "top";
     for (let panel = 0; panel < data.panelCount; panel += 1) {
       const {left, right, top} = panelPane(layout, panel);
-      const lText = `L-first ${data.roiCounts.left?.[panel] || 0}`;
-      const rText = `R-first ${data.roiCounts.right?.[panel] || 0}`;
+      const lCount = Number(data.roiCounts.left?.[panel]) || 0;
+      const rCount = Number(data.roiCounts.right?.[panel]) || 0;
+      const decisive = lCount + rCount;
+      const lPct = decisive > 0 ? ` (${Math.round(lCount / decisive * 100)}%)` : "";
+      const rPct = decisive > 0 ? ` (${Math.round(rCount / decisive * 100)}%)` : "";
+      const lText = `L-first ${lCount}${lPct}`;
+      const rText = `R-first ${rCount}${rPct}`;
       const lw = ctx.measureText(lText).width + 10;
       const rw = ctx.measureText(rText).width + 10;
-      ctx.fillStyle = "rgba(255, 255, 255, .86)";
-      ctx.fillRect(left + 7, top + 7, lw, 16);
-      ctx.fillRect(right - 7 - rw, top + 7, rw, 16);
-      ctx.fillStyle = "#265785"; ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(255, 255, 255, .90)";
+      ctx.fillRect(left + 7, top + 7, lw, 17);
+      ctx.fillRect(right - 7 - rw, top + 7, rw, 17);
+      ctx.fillStyle = "#245582"; ctx.textAlign = "left";
       ctx.fillText(lText, left + 12, top + 10);
       ctx.fillStyle = "#a64530"; ctx.textAlign = "right";
       ctx.fillText(rText, right - 12, top + 10);
