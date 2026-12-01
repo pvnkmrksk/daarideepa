@@ -593,6 +593,15 @@
     </main>
   </div>
   <button class="clean-exit" id="clean-exit" type="button">Return to full controls</button>
+  <div class="status-toast" id="status-toast" role="status" aria-live="polite" hidden>
+    <span class="status-light" aria-hidden="true"></span>
+    <div class="status-toast-copy">
+      <b id="toast-title"></b>
+      <small id="toast-detail"></small>
+    </div>
+    <progress id="toast-progress" max="100" value="0" hidden aria-label="Loading progress"></progress>
+    <button class="toast-dismiss" id="toast-dismiss" type="button" aria-label="Dismiss notification" hidden>×</button>
+  </div>
   <div class="drop-overlay" id="drop-overlay" hidden>
     <div class="drop-panel">
       <span class="drop-icon" aria-hidden="true">↓</span>

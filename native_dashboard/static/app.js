@@ -69,20 +69,75 @@ function syncAngleSourceControls(value) {
   }
 }
 
+let statusToastTimer = null;
+function hideStatusToast() {
+  clearTimeout(statusToastTimer);
+  statusToastTimer = null;
+  const toast = byId("status-toast");
+  if (!toast) return;
+  toast.hidden = true;
+  toast.className = "status-toast";
+}
+
+function showStatusToast(kind, title, detail) {
+  const toast = byId("status-toast");
+  if (!toast) return;
+  toast.className = `status-toast ${kind || ""}`;
+  const titleEl = byId("toast-title");
+  const detailEl = byId("toast-detail");
+  const dismissEl = byId("toast-dismiss");
+  if (titleEl) titleEl.textContent = title || "";
+  if (detailEl) {
+    detailEl.textContent = detail || "";
+    detailEl.hidden = !detail;
+  }
+  if (dismissEl) dismissEl.hidden = kind !== "error";
+  toast.hidden = false;
+}
+
 function setStatus(kind, title, detail) {
   statusDock.className = `status-dock ${kind || ""}`;
   shell.setAttribute("aria-busy", String(kind === "working"));
   statusDock.title = detail ? `${title} — ${detail}` : title;
   statusTitle.textContent = title;
   statusDetail.textContent = detail || "";
+  clearTimeout(statusToastTimer);
+  statusToastTimer = null;
+  if (kind === "error") {
+    showStatusToast("error", title, detail);
+  } else if (kind === "working") {
+    const progress = byId("load-progress");
+    const immediate = loadingDataset || (progress && !progress.hidden);
+    if (immediate) {
+      showStatusToast("working", title, detail);
+    } else {
+      // Delay the bottom-right overlay slightly so sub-160ms filter/panel/visibility
+      // updates render seamlessly in-place with zero flash or layout shift.
+      statusToastTimer = setTimeout(() => {
+        statusToastTimer = null;
+        if (statusDock.classList.contains("working")) showStatusToast("working", title, detail);
+      }, 160);
+    }
+  } else {
+    hideStatusToast();
+  }
 }
 
 function setLoadProgress(value = null) {
   const progress = byId("load-progress");
-  if (!progress) return;
-  progress.hidden = value == null;
-  if (value != null) progress.value = Math.max(0, Math.min(100, Number(value) || 0));
+  const toastProgress = byId("toast-progress");
+  const numeric = value != null ? Math.max(0, Math.min(100, Number(value) || 0)) : null;
+  if (progress) {
+    progress.hidden = numeric == null;
+    if (numeric != null) progress.value = numeric;
+  }
+  if (toastProgress) {
+    toastProgress.hidden = numeric == null;
+    if (numeric != null) toastProgress.value = numeric;
+  }
 }
+
+byId("toast-dismiss")?.addEventListener("click", hideStatusToast);
 
 function syncView(view, source) {
   sharedView = {...view};
