@@ -7359,7 +7359,14 @@ def build_trial_metrics_figure(stats: pd.DataFrame | None, group_by="config",
                 row=row,
                 col=col,
             )
-        fig.update_yaxes(title_text=axis_title, rangemode="tozero", row=row, col=col)
+        fig.update_yaxes(
+            title_text=axis_title,
+            rangemode=(
+                "normal" if column == "median_local_tortuosity" else "tozero"
+            ),
+            row=row,
+            col=col,
+        )
         fig.update_xaxes(
             tickmode="array",
             tickvals=list(range(len(groups))),

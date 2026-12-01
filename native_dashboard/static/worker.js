@@ -1373,6 +1373,7 @@ function buildPolar(state, analysis) {
   }
   const angle = new Float32Array(units.length), r = new Float32Array(units.length), panel = new Uint16Array(units.length), color = new Uint8Array(units.length), sample = new Float32Array(units.length);
   const animal = new Uint16Array(units.length), replicate = new Float32Array(units.length), trial = new Float32Array(units.length), step = new Float32Array(units.length);
+  const weight = new Float32Array(units.length);
   // Population mean = mean of unit heading samples. A trial ray is already the
   // mean of its samples, so pool as weight * R * (sinθ, cosθ). Trial mode uses
   // valid-sample weight; animal mode gives each animal equal weight after the
@@ -1386,6 +1387,7 @@ function buildPolar(state, analysis) {
     if (!(r[i] > 1e-12)) r[i] = 0;
     panel[i] = unit.panel; color[i] = unit.color; sample[i] = hashSample(unit.seed, state.sampleSeed || 0);
     animal[i] = unit.animal; replicate[i] = unit.replicate; trial[i] = unit.trial; step[i] = unit.step;
+    weight[i] = equalUnits ? 1 : Math.max(1, unit.count);
     if (equalUnits) {
       const inv = 1 / Math.max(1, unit.count);
       popSin[unit.panel] += unit.sin * inv;
@@ -1406,7 +1408,7 @@ function buildPolar(state, analysis) {
   }
   return {
     mode: state.polarMode || "vectors",
-    angle, r, panel, color, sample, animal, replicate, trial, step,
+    angle, r, weight, equalUnits, panel, color, sample, animal, replicate, trial, step,
     headingDensity, densityBins,
     populationAngle, populationR, panelCount: analysis.panelCount,
     panelNames: analysis.panelNames, animalNames: header.categories.animal,
