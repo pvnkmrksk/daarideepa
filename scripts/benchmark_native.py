@@ -4,7 +4,12 @@ import argparse
 import math
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
 from native_dashboard.dataset import load_native_dataset
 
@@ -17,7 +22,7 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.flight_variance_threshold) or args.flight_variance_threshold < 0:
         parser.error("--flight-variance-threshold must be finite and nonnegative")
-    root = Path(__file__).resolve().parents[1]
+    root = _ROOT
     dataset = load_native_dataset(args.source)
     with tempfile.TemporaryDirectory(prefix="daarideepa-benchmark-") as directory:
         payload = Path(directory) / "dataset.bin"

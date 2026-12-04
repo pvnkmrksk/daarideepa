@@ -150,7 +150,7 @@ def install_replay_routes(app, static_dir, token, binary_response, loader):
             return jsonify({"error": "No matching Unity replay session"}), 409
         try:
             dataset = loader(state["runDirectory"])
-            return binary_response(dataset.binary)
+            return binary_response(dataset)
         except Exception as exc:
             app.logger.exception("Recorded replay dataset failed")
             return jsonify({"error": str(exc)}), 400

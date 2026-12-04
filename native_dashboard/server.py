@@ -16,9 +16,12 @@ import time
 from typing import Any
 import uuid
 
-from flask import Flask, Response, jsonify, request, send_from_directory, redirect
+from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 
-from .dataset import NativeDatasetError, load_native_dataset
+from trajectory_dashboard.ingest import is_appledouble_name
+
+from .browse import browse_directory, drop_search_roots
+from .dataset import DEMO_DIR, NativeDataset, NativeDatasetError, load_native_dataset
 from .live import install_live_routes
 from .replay import install_replay_routes
 
@@ -27,7 +30,7 @@ LOGGER = logging.getLogger("trajectory.native")
 STATIC_DIR = Path(__file__).with_name("static")
 _DROP_PRUNE = {
     ".git", "node_modules", ".venv", "venv", "__pycache__", ".next",
-    "dist", "build", ".cache", "Library", ".Trash",
+    "dist", "build", ".cache", "Library", ".Trash", ".Spotlight-V100", ".fseventsd",
 }
 _DROP_ALLOWED_SUFFIXES = (".csv", ".csv.gz", ".json")
 _STAGED_DROPS_MAX = 3
@@ -56,6 +59,8 @@ def _safe_relative_drop_path(raw_path: str, fallback_folder: str) -> list[str] |
         return None
     parts = [part for part in text.split("/") if part not in ("", ".")]
     if not parts:
+        return None
+    if is_appledouble_name(parts[-1]):
         return None
     if any(part == ".." or ":" in part or "\x00" in part for part in parts):
         return None
@@ -123,16 +128,7 @@ def _stage_uploaded_drop(folder_hint: str, uploads: list[Any], rel_paths: list[s
 
 
 def _drop_search_roots() -> list[str]:
-    cwd = os.path.abspath(os.getcwd())
-    roots = [cwd, os.path.dirname(cwd), os.path.dirname(os.path.dirname(cwd))]
-    configured = os.environ.get("TRAJ_DATA_ROOT")
-    if configured:
-        roots.insert(0, os.path.abspath(os.path.expanduser(configured)))
-    result: list[str] = []
-    for root in roots:
-        if root not in result and os.path.isdir(root):
-            result.append(root)
-    return result
+    return drop_search_roots()
 
 
 def _normalise_drop_manifest(folder: str, files: list[Any]) -> dict[str, int | None]:
@@ -148,6 +144,8 @@ def _normalise_drop_manifest(folder: str, files: list[Any]) -> dict[str, int | N
             parts = parts[1:]
         if not parts or any(part == ".." for part in parts):
             continue
+        if is_appledouble_name(parts[-1]):
+            continue
         manifest["/".join(parts)] = int(raw_size) if raw_size is not None else None
     return manifest
 
@@ -157,17 +155,13 @@ def _candidate_manifest(folder: str) -> dict[str, int]:
     paths = [*root.rglob("*.csv"), *root.rglob("*.csv.gz")]
     return {
         path.relative_to(root).as_posix(): path.stat().st_size
-        for path in sorted(set(paths)) if path.is_file()
+        for path in sorted(set(paths))
+        if not is_appledouble_name(path.name) and path.is_file()
     }
 
 
 def _resolve_dropped_folder(folder: str, files: list[Any]) -> str | None:
-    """Resolve a dropped folder by its complete relative CSV manifest.
-
-    Browsers hide absolute paths. Matching every relative CSV path (and file
-    size when available) prevents a same-named sibling folder from being chosen
-    merely because one filename happens to match.
-    """
+    """Resolve a dropped folder by its complete relative CSV manifest (ignoring ``._*``)."""
 
     folder = os.path.basename(str(folder or "").strip())
     expected = _normalise_drop_manifest(folder, files)
@@ -179,7 +173,7 @@ def _resolve_dropped_folder(folder: str, files: list[Any]) -> str | None:
         root_depth = root.rstrip(os.sep).count(os.sep)
         for dirpath, dirnames, _ in os.walk(root):
             visited += 1
-            if visited > 120_000:
+            if visited > 160_000:
                 return None
             if dirpath.count(os.sep) - root_depth >= 8:
                 dirnames[:] = []
@@ -202,14 +196,30 @@ def _resolve_dropped_folder(folder: str, files: list[Any]) -> str | None:
     if len(matches) != 1:
         return None
     resolved = matches[0]
-    return (os.path.relpath(resolved, os.getcwd())
-            if resolved.startswith(os.path.realpath(os.getcwd()) + os.sep)
-            else resolved)
+    return (
+        os.path.relpath(resolved, os.getcwd())
+        if resolved.startswith(os.path.realpath(os.getcwd()) + os.sep)
+        else resolved
+    )
 
 
-def _binary_response(payload: bytes) -> Response:
-    accepts_gzip = "gzip" in request.headers.get("Accept-Encoding", "")
-    body = gzip.compress(payload, compresslevel=3) if accepts_gzip else payload
+def _is_loopback_request() -> bool:
+    addr = request.remote_addr or ""
+    return addr in {"127.0.0.1", "::1", ""}
+
+
+def _binary_response(dataset_or_payload: NativeDataset | bytes) -> Response:
+    """Serve raw uncompressed bytes on loopback/`?raw=1`, or cached gzip on remote links."""
+
+    raw_only = _is_loopback_request() or request.args.get("raw") == "1"
+    accepts_gzip = (not raw_only) and (
+        "gzip" in request.headers.get("Accept-Encoding", "")
+    )
+    if isinstance(dataset_or_payload, NativeDataset):
+        body = dataset_or_payload.binary_gzip if accepts_gzip else dataset_or_payload.binary
+    else:
+        body = gzip.compress(dataset_or_payload, compresslevel=3) if accepts_gzip else dataset_or_payload
+
     response = Response(body, mimetype="application/vnd.trajectory-dashboard")
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -219,14 +229,19 @@ def _binary_response(payload: bytes) -> Response:
     return response
 
 
-def create_native_app(default_source: str = "", *, telemetry: str = "", telemetry_topic: str = "matrex.telemetry.v2", live_only: bool = False, replay_token: str = "") -> Flask:
+def create_native_app(
+    default_source: str = "",
+    *,
+    telemetry: str = "",
+    telemetry_topic: str = "matrex.telemetry.v2",
+    live_only: bool = False,
+    replay_token: str = "",
+) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["NATIVE_DEFAULT_SOURCE"] = str(default_source or "")
 
     @app.after_request
     def browser_headers(response):
-        # These permit future SharedArrayBuffer use while keeping the current
-        # transferable-worker design safe and entirely same-origin.
         response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
         response.headers.setdefault("Cross-Origin-Embedder-Policy", "require-corp")
         return response
@@ -245,6 +260,15 @@ def create_native_app(default_source: str = "", *, telemetry: str = "", telemetr
     def static_file(filename: str):
         return send_from_directory(STATIC_DIR, filename)
 
+    @app.get("/api/browse")
+    def api_browse():
+        payload, status = browse_directory(
+            request.args.get("path"), demo_dir=DEMO_DIR
+        )
+        response = jsonify(payload)
+        response.headers["Cache-Control"] = "no-store"
+        return response, status
+
     @app.post("/api/load")
     def api_load():
         payload = request.get_json(silent=True) or {}
@@ -255,7 +279,7 @@ def create_native_app(default_source: str = "", *, telemetry: str = "", telemetr
             dataset = load_native_dataset(pattern)
         except NativeDatasetError as exc:
             return jsonify({"error": str(exc)}), 400
-        except Exception as exc:  # terminal gets the diagnostic, UI gets clarity
+        except Exception as exc:
             LOGGER.exception("native.load_failed source=%r", raw_pattern)
             return jsonify({"error": f"Loading failed: {exc}"}), 500
         LOGGER.info(
@@ -265,7 +289,7 @@ def create_native_app(default_source: str = "", *, telemetry: str = "", telemetr
             len(dataset.binary),
             time.perf_counter() - started,
         )
-        response = _binary_response(dataset.binary)
+        response = _binary_response(dataset)
         response.headers["X-Dataset-Id"] = dataset.dataset_id
         return response
 
@@ -296,7 +320,7 @@ def create_native_app(default_source: str = "", *, telemetry: str = "", telemetr
             len(dataset.binary),
             time.perf_counter() - started,
         )
-        response = _binary_response(dataset.binary)
+        response = _binary_response(dataset)
         response.headers["X-Dataset-Id"] = dataset.dataset_id
         response.headers["X-Resolved-Source"] = handle
         response.headers["X-Source-Label"] = folder_hint or Path(load_dir).name
