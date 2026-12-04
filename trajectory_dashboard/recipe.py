@@ -25,6 +25,13 @@ _FILTER_COLUMNS = {
     "vr": "VR",
     "fly": "FlyID",
     "folder": "SourceFolder",
+    "file": "SourceFile",
+    "sex": "Sex",
+    "comment": "SessionComment",
+    "experimenter": "ExperimenterName",
+    "stepName": "StepName",
+    "loopIndex": "LoopIndex",
+    "swapSide": "SwapSide",
 }
 
 

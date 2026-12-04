@@ -117,7 +117,7 @@ def humanise_config(raw: str) -> str:
     name = raw.replace(".json", "")
 
     # --- Choice_locust patterns ---
-    m = re.match(r"Choice_locust(?:_uniBG)?(_black)?(?:_(\d+))?_(\d+)", name)
+    m = re.match(r"Choice_locust(?:_uniBG)?(_black)?(?:_(\d+))?_(-?\d+)", name)
     if m:
         colour = "black" if m.group(1) else "green"
         count = m.group(2) or "1"
@@ -125,7 +125,7 @@ def humanise_config(raw: str) -> str:
         bg = " uniBG" if "_uniBG" in name else ""
         return f"Locust {colour}{bg} {angle}°" + (f" ×{count}" if count != "1" else "")
 
-    m = re.match(r"Choice_locust(?:_uniBG)?(_black)?_(\d+)", name)
+    m = re.match(r"Choice_locust(?:_uniBG)?(_black)?_(-?\d+)", name)
     if m:
         colour = "black" if m.group(1) else "green"
         angle = m.group(2)
@@ -154,7 +154,7 @@ def humanise_config(raw: str) -> str:
         return label
 
     # --- Bifurcation patterns ---
-    m = re.match(r"bifurcation_(\w+?)_(\w+?)_dir(?:_loc(\d+))?", name)
+    m = re.match(r"bifurcation_(\w+?)_(\w+?)_dir(?:_loc(-?\d+))?", name)
     if m:
         a = m.group(1).replace("glocust", "green").replace("blacklocust", "black").replace("blackcylinder", "blk cyl")
         b = m.group(2).replace("glocust", "green").replace("blacklocust", "black").replace("blackcylinder", "blk cyl")
@@ -176,7 +176,7 @@ def humanise_config(raw: str) -> str:
         return f"Bilateral {heading} {motion} {stim}"
 
     # --- Bifurcation gregarious speed patterns ---
-    m = re.match(r"bifurcation_gregarious_locust_(\d+)_distance(\d+)_speed(\d+)", name)
+    m = re.match(r"bifurcation_gregarious_locust_(-?\d+)_distance(-?\d+)_speed(-?\d+)", name)
     if m:
         angle, dist, speed = m.group(1), m.group(2), m.group(3)
         return f"Bifurc. greg. {angle}° d={dist} v={speed}"

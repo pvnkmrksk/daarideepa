@@ -30,7 +30,7 @@ from .io import (
     load_dataset,
     load_folder_metadata,
 )
-from .roi import roi_xz, rois_by_config, rois_from_config
+from .roi import resolve_rois_with_conflicts, roi_xz, rois_by_config, rois_from_config
 from .recipe import (
     RecipeResult,
     ViewRecipe,
@@ -63,6 +63,7 @@ __all__ = [
     "load_view_recipe",
     "parse_view_recipe",
     "recipe_from_url",
+    "resolve_rois_with_conflicts",
     "roi_xz",
     "rois_by_config",
     "rois_from_config",

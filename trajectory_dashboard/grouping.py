@@ -15,7 +15,15 @@ GROUP_BY_COLUMNS = {
     "scene": "SceneName",
     "vr": "VR",
     "flyid": "FlyID",
+    "fly": "FlyID",
     "file": "SourceFolder",
+    "folder": "SourceFolder",
+    "sex": "Sex",
+    "comment": "SessionComment",
+    "experimenter": "ExperimenterName",
+    "stepName": "StepName",
+    "loopIndex": "LoopIndex",
+    "swapSide": "SwapSide",
 }
 
 
