@@ -1,25 +1,150 @@
-.live-controls[hidden], .sidebar-actions a[hidden] { display: none; }
-.live-controls > summary { display: flex; gap: .4rem; align-items: center; }
-#connection { color: var(--muted); font-size: .72rem; }
-#connection[data-state="receiving"] { color: #087c72; }
-#connection[data-state="stale"], #connection[data-state="error"], #live-error { color: #9a3e2b; }
-.live-controls-content {
-  position: absolute; right: 0; top: calc(100% + .5rem); z-index: 10;
-  width: min(720px, calc(100vw - 2rem)); max-height: 75vh; overflow: auto;
-  padding: .85rem; display: grid; gap: .65rem; background: white;
-  border: 1px solid #d6e1de; border-radius: .6rem; box-shadow: 0 10px 24px #142f2922;
+@layer overlays {
+  .live-controls[hidden],
+  .sidebar-actions a[hidden] {
+    display: none !important;
+  }
+
+  .live-controls > summary {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+  }
+
+  #connection {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 620;
+  }
+
+  #connection:empty {
+    display: none;
+  }
+
+  #connection[data-state="receiving"] {
+    color: var(--teal);
+  }
+
+  #connection[data-state="stale"],
+  #connection[data-state="error"],
+  #live-error {
+    color: #9a3e2b;
+  }
+
+  .live-controls-content {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    z-index: var(--z-popover);
+    width: min(720px, calc(100vw - 24px));
+    max-height: 76vh;
+    overflow: auto;
+    padding: 14px;
+    display: grid;
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.99);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-popover);
+  }
+
+  .connection-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: end;
+  }
+
+  .connection-form label {
+    display: grid;
+    flex: 1;
+    min-width: 180px;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 620;
+    color: var(--muted);
+  }
+
+  .connection-form small {
+    flex-basis: 100%;
+    color: var(--subtle);
+    font-size: 11px;
+  }
+
+  .live-toolbar {
+    display: flex;
+    gap: 7px;
+  }
+
+  .run-context {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 8px 12px;
+    margin: 0;
+    padding: 9px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+
+  .run-context dt,
+  .live-table-scroll small {
+    font-size: 10px;
+    font-weight: 650;
+    color: var(--subtle);
+  }
+
+  .run-context dd {
+    margin: 2px 0 0;
+    font-size: 11.5px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .live-table-scroll {
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+  }
+
+  .live-table-scroll table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+  }
+
+  .live-table-scroll th,
+  .live-table-scroll td {
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid #e7efec;
+  }
+
+  .live-table-scroll th {
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 10.5px;
+  }
+
+  .live-table-scroll small {
+    display: block;
+  }
+
+  .live-table-scroll td[data-stale="true"] {
+    color: #9a3e2b;
+  }
+
+  #diagnostics {
+    color: var(--subtle);
+    font-size: 10.5px;
+  }
+
+  #live-error {
+    margin: 0;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  #live-error:empty {
+    display: none;
+  }
 }
-.connection-form { display: flex; flex-wrap: wrap; gap: .45rem; align-items: end; }
-.connection-form label { display: grid; flex: 1; min-width: 12rem; gap: .2rem; }
-.connection-form small { flex-basis: 100%; }
-.live-toolbar { display: flex; gap: .4rem; }
-.run-context { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin: 0; }
-.run-context dt, .live-table-scroll small { font-size: .75rem; color: var(--muted); }
-.run-context dd { margin: .15rem 0 0; overflow-wrap: anywhere; }
-.live-table-scroll { overflow: auto; }
-.live-table-scroll table { width: 100%; border-collapse: collapse; font-size: .75rem; }
-.live-table-scroll th, .live-table-scroll td { text-align: left; padding: .3rem; border-bottom: 1px solid #d6e1de; }
-.live-table-scroll small { display: block; }
-.live-table-scroll td[data-stale="true"] { color: #9a3e2b; }
-#live-error { margin: 0; }
-#live-error:empty { display: none; }

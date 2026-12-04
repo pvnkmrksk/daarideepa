@@ -1,0 +1,55 @@
+@layer tokens {
+  :root {
+    color-scheme: light;
+    --ink: #14231f;
+    --ink-soft: #263833;
+    --muted: #50635c;
+    --subtle: #6d8079;
+    --paper: #f1f5f4;
+    --panel: #ffffff;
+    --surface: #f7faf9;
+    --surface-raised: #eef4f2;
+    --line: #d6e1dd;
+    --line-strong: #b7ccc5;
+    --teal: #0a746a;
+    --teal-dark: #075850;
+    --teal-soft: #e6f4f1;
+    --teal-border: #9dc8bf;
+    --accent: #d45b3e;
+    --accent-dark: #ab432a;
+    --accent-soft: #fdefeb;
+    --blue: #2e6794;
+    --amber: #d48823;
+    --amber-soft: #fff8eb;
+    --danger: #b42d32;
+    --danger-soft: #fff1f0;
+    --focus-ring: #0e8478;
+
+    --radius-xs: 6px;
+    --radius-sm: 8px;
+    --radius-md: 11px;
+    --radius-lg: 14px;
+    --radius-pill: 999px;
+
+    --shadow-xs: 0 1px 2px rgba(16, 38, 33, 0.04);
+    --shadow-sm: 0 2px 8px rgba(16, 38, 33, 0.05), 0 1px 2px rgba(16, 38, 33, 0.03);
+    --shadow-card: 0 4px 18px rgba(16, 38, 33, 0.048), 0 1px 2px rgba(16, 38, 33, 0.035);
+    --shadow-popover: 0 18px 46px rgba(14, 35, 30, 0.16), 0 2px 8px rgba(14, 35, 30, 0.06);
+    --shadow-modal: 0 26px 72px rgba(10, 28, 24, 0.24), 0 4px 14px rgba(10, 28, 24, 0.08);
+
+    --rail-height: 52px;
+    --sidebar-width: 336px;
+
+    --z-hud: 30;
+    --z-inspector: 38;
+    --z-rail: 50;
+    --z-sidebar: 65;
+    --z-popover: 85;
+    --z-toast: 95;
+    --z-modal: 120;
+    --z-drop: 150;
+
+    --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", ui-sans-serif, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+}

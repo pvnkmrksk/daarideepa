@@ -3,255 +3,308 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f3f6f6">
+  <meta name="theme-color" content="#f1f5f4">
   <title>daarideepa — Trajectory Explorer</title>
-  <meta name="description" content="daarideepa — interactive explorer for VR animal trajectory experiments.">
+  <meta name="description" content="daarideepa — interactive explorer for MATREX VR animal trajectory experiments.">
   <link rel="icon" href="/static/daarideepa.png" type="image/png">
   <link rel="stylesheet" href="/static/dashboard.css">
   <link rel="stylesheet" href="/static/live.css">
 </head>
 <body>
   <div class="app-shell controls-collapsed" id="app-shell">
-    <aside class="sidebar" id="analysis-sidebar" aria-label="Analysis controls">
-      <header class="sidebar-brand">
-      <div class="brand-block">
-        <img class="brand-mark" src="/static/daarideepa.png" alt="">
-        <div>
-          <div class="eyebrow">Trajectory explorer</div>
-          <h1>daarideepa</h1>
+    <aside class="sidebar" id="analysis-sidebar" data-active-tab="subset" aria-label="Analysis controls">
+      <div class="sidebar-sticky-top">
+        <header class="sidebar-brand">
+          <div class="brand-block">
+            <img class="brand-mark" src="/static/daarideepa.png" alt="">
+            <div>
+              <div class="eyebrow">Trajectory explorer</div>
+              <h1>daarideepa</h1>
+            </div>
+          </div>
+          <button class="icon-button sidebar-close" id="sidebar-close" type="button" aria-label="Close controls (F)" title="Close controls (F)">‹</button>
+        </header>
+        <div class="sidebar-actions">
+          <button class="primary" id="apply-button" type="button" disabled title="Re-run worker analysis now">Update analysis</button>
+          <button class="quiet" id="export-button" type="button" disabled title="Download self-contained HTML report with figures, tables, and view recipe">Export native report</button>
+          <a class="quiet" id="live-link" href="/live/">Live telemetry ↗</a>
+          <a class="quiet" id="recorded-link" href="/" hidden>Recorded runs ↗</a>
+          <a class="quiet" href="https://github.com/pvnkmrksk/daarideepa/blob/main/docs/manual.md" target="_blank" rel="noreferrer">Manual ↗</a>
+          <button class="sr-only" id="reset-view-button" type="button" tabindex="-1" aria-hidden="true">Reset view</button>
+          <button class="sr-only" id="clean-button" type="button" tabindex="-1" aria-hidden="true">Clean view</button>
+        </div>
+        <div class="sidebar-tabs" id="sidebar-tabs" role="tablist" aria-label="Control categories">
+          <button type="button" role="tab" data-sidebar-tab="subset" class="active" aria-selected="true">Subset &amp; Split</button>
+          <button type="button" role="tab" data-sidebar-tab="filters" aria-selected="false">Filters &amp; Gates</button>
+          <button type="button" role="tab" data-sidebar-tab="style" aria-selected="false">Style &amp; Recipe</button>
         </div>
       </div>
-        <button class="icon-button sidebar-close" id="sidebar-close" type="button" aria-label="Close controls">‹</button>
-      </header>
-      <div class="sidebar-actions">
-        <a class="quiet wide" id="live-link" href="/live/">Live MATREX telemetry ↗</a>
-        <a class="quiet wide" id="recorded-link" href="/" hidden>Recorded trajectories ↗</a>
-        <button class="primary wide" id="apply-button" type="button" disabled>Update analysis</button>
-        <button class="quiet" id="reset-view-button" type="button" disabled>Reset view</button>
-        <button class="quiet" id="clean-button" type="button">Clean view</button>
-        <button class="quiet wide" id="export-button" type="button" disabled>Export native report</button>
-        <a class="quiet wide" href="https://github.com/pvnkmrksk/daarideepa/blob/main/docs/manual.md" target="_blank" rel="noreferrer">Settings manual ↗</a>
-      </div>
 
-      <section class="control-card summary-card">
-        <div class="control-heading"><span>Dataset</span><small>retained / exact</small></div>
-        <div class="dataset-summary" id="dataset-summary">
-          <div><b>—</b><span>retained rows</span></div>
-          <div><b>—</b><span>segments</span></div>
-          <div><b>—</b><span>animals</span></div>
-          <div><b>—</b><span>files</span></div>
-        </div>
-        <div class="filter-audit" id="filter-audit" aria-label="Filter retention audit"></div>
-      </section>
-
-      <details class="control-card animal-card" open>
-        <summary>Animal visibility</summary>
-        <div class="control-body">
-          <div class="visibility-actions">
-            <button class="compact" id="animals-all" type="button" disabled>Show all</button>
-            <button class="compact" id="animals-none" type="button" disabled>Hide all</button>
-            <button class="compact" id="animals-invert" type="button" disabled>Invert</button>
+      <!-- TAB 1: Subset & Split -->
+      <div class="sidebar-tab-panel" data-tab-panel="subset">
+        <section class="control-card summary-card">
+          <div class="control-heading"><span>Dataset</span><small>retained / exact</small></div>
+          <div class="dataset-summary" id="dataset-summary">
+            <div><b>—</b><span>retained rows</span></div>
+            <div><b>—</b><span>segments</span></div>
+            <div><b>—</b><span>animals</span></div>
+            <div><b>—</b><span>files</span></div>
           </div>
-          <div class="animal-visibility" id="animal-visibility">
-            <span class="empty-control">Load data to choose animals.</span>
-          </div>
-        </div>
-      </details>
+          <div class="provenance-badge" id="dataset-provenance" hidden></div>
+          <div class="filter-audit" id="filter-audit" aria-label="Filter retention audit"></div>
+        </section>
 
-      <details class="control-card" open>
-        <summary>Subsets and panels</summary>
-        <div class="control-body two-up">
-          <label>Split panels
-            <select id="group-by" data-scope="full">
-              <option value="config">Treatment</option>
-              <option value="scene">Scene</option>
-              <option value="vr">VR arena</option>
-              <option value="fly">Animal</option>
-              <option value="folder">Source folder</option>
-              <option value="all">All pooled</option>
-            </select>
-          </label>
-          <label>Colour
-            <select id="color-by" data-scope="color">
-              <option value="categorical">Current panels</option>
-              <option value="none">Neutral</option>
-              <option value="fly">Animal</option>
-              <option value="config">Treatment</option>
-              <option value="scene">Scene</option>
-              <option value="vr">VR arena</option>
-              <option value="folder">Source folder</option>
-              <option value="roi">ROI outcome</option>
-              <option value="trial">Trial</option>
-              <option value="replicate">Replicate order</option>
-              <option value="time">Local time</option>
-              <option value="speed">Velocity</option>
-              <option value="flight" disabled>Flight state</option>
-              <option value="tortuosity">Tortuosity</option>
-            </select>
-          </label>
-          <label>Point budget
-            <input id="point-budget" data-scope="trajectory" type="number" min="10000" step="10000" value="150000" title="Maximum rendered line segments; analysis always uses the retained data.">
-          </label>
-          <label>Panel columns
-            <select id="panel-columns" data-scope="layout" aria-label="Panel columns">
-              <option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option>
-            </select>
-          </label>
-          <label class="check"><input id="moving-only" data-scope="movement" type="checkbox"> Moving samples only</label>
-          <label class="check" title="Pool explicitly matched panel categories in one reflected coordinate frame."><input id="mirror-pool" data-scope="full" type="checkbox"> <span id="mirror-pool-label">Pool matched panel pairs</span></label>
-          <label class="check"><input id="spatial-grid" type="checkbox" checked> Spatial grid</label>
-          <label class="check"><input id="show-marginals" type="checkbox"> Marginal distributions</label>
-          <label>Walk threshold
-            <input id="walk-threshold" data-scope="movement" type="number" min="0" step="0.01" value="0">
-          </label>
-        </div>
-      </details>
-
-      <details class="control-card mirror-card">
-        <summary>Mirror pairing</summary>
-        <div class="control-body">
-          <p class="control-note">Match values from the current panel split. Every pair uses the same mirror line, so the pooled frame remains scientifically interpretable.</p>
-          <div class="mirror-global-controls">
-            <label>Pair within<output id="mirror-group-label">Treatment panels</output></label>
-            <label>Mirror axis<select id="mirror-axis"><option value="x">X · left/right</option><option value="z">Z · forward/back</option></select></label>
-            <label>Mirror line<input id="mirror-coordinate" type="number" step="0.1" value="0"></label>
-          </div>
-          <div class="mirror-pair-list" id="mirror-pair-list"><span class="empty-control">Load data to match treatments.</span></div>
-          <div class="recipe-actions">
-            <button class="compact" id="mirror-pair-add" type="button" disabled>Add pair</button>
-            <button class="compact" id="mirror-pair-clear" type="button" disabled>Clear pairs</button>
-          </div>
-        </div>
-      </details>
-
-      <details class="control-card" open>
-        <summary>Data filters</summary>
-        <div class="control-body">
-          <div id="category-filters" class="category-filters"></div>
-          <div class="range-filters" id="range-filters"></div>
-        </div>
-      </details>
-
-      <details class="control-card">
-        <summary>Quality and segment ranges</summary>
-        <div class="control-body two-up">
-          <label>Jump threshold<input id="jump-threshold" data-scope="full" type="number" min="0" step="0.01" value="0"></label>
-          <label>Buffer (ms)<input id="jump-buffer" data-scope="full" type="number" min="0" step="10" value="100"></label>
-          <label>Min displacement<input id="min-displacement" data-scope="full" type="number" min="0" step="0.001" value="0"></label>
-          <label>Trim each edge<input id="edge-trim" data-scope="full" type="number" min="0" step="1" value="0"></label>
-        </div>
-      </details>
-
-      <details class="control-card" id="flight-controls" hidden>
-        <summary>Flight</summary>
-        <div class="control-body two-up">
-          <label class="check span-two" title="Keep the selected colours and mute known non-flying portions."><input id="dim-non-flying" type="checkbox"> Dim non-flying intervals</label>
-          <label class="check span-two"><input id="flight-only" data-scope="full" type="checkbox"> Filter by trial flight time</label>
-          <label>Minimum flying (%)<input id="minimum-flight-percent" data-scope="full" type="number" min="0" max="100" step="1" value="80"></label>
-          <label>Variance override (rad²)<input id="flight-variance-threshold" data-scope="flight" type="number" min="0" step="any" placeholder="Use saved state" aria-describedby="flight-help"></label>
-          <p class="control-note span-two" id="flight-help"></p>
-        </div>
-      </details>
-
-      <details class="control-card">
-        <summary>Targets and ROI mask</summary>
-        <div class="control-body two-up">
-          <label class="check"><input id="roi-show" type="checkbox" checked> Show target rings</label>
-          <label>Reach radius<input id="roi-reach" data-scope="full" type="number" min="0.01" step="0.1" value="3"></label>
-          <label class="check"><input id="roi-entered" data-scope="full" type="checkbox"> Reached trials only</label>
-          <label class="check"><input id="roi-trim" data-scope="full" type="checkbox"> Trim after ROI exit</label>
-          <label class="span-two">Expected right fraction<input id="roi-null-probability" data-scope="roi" type="number" min="0" max="1" step="0.01" value="0.5" aria-describedby="roi-choice-help"></label>
-          <p class="control-note span-two" id="roi-choice-help">Exact two-sided binomial test of right versus left among decisive first reaches. The default expectation is 0.50. Ties and unreached trials are reported separately.</p>
-        </div>
-      </details>
-
-      <details class="control-card">
-        <summary>Plot display names</summary>
-        <div class="control-body">
-          <label>Label set<select id="label-axis">
-            <option value="config">Treatments</option><option value="scene">Scenes</option>
-            <option value="vr">VR arenas</option><option value="fly">Animals</option>
-            <option value="folder">Source folders</option>
-          </select></label>
-          <div class="label-editor" id="panel-labels">
-            <span class="empty-control">Load data to edit plot labels.</span>
-          </div>
-        </div>
-      </details>
-
-      <details class="control-card">
-        <summary>Panel order</summary>
-        <div class="control-body">
-          <p class="control-note">Drag panels or use the arrows. The order applies to every linked view.</p>
-          <div class="panel-order" id="panel-order"><span class="empty-control">Load data to reorder panels.</span></div>
-        </div>
-      </details>
-
-      <details class="control-card">
-        <summary>View recipe (JSON)</summary>
-        <div class="control-body recipe-editor">
-          <p class="control-note">A readable record of the source, subsets, analysis gates, labels, ordering, and visual settings.</p>
-          <textarea id="recipe-json" rows="10" spellcheck="false" placeholder="Capture the current view or paste a recipe here."></textarea>
-          <div class="recipe-actions">
-            <button class="compact" id="recipe-capture" type="button">Capture</button>
-            <button class="compact" id="recipe-apply" type="button">Apply</button>
-            <button class="compact" id="recipe-copy" type="button">Copy</button>
-            <button class="compact" id="recipe-download" type="button">Download</button>
-          </div>
-        </div>
-      </details>
-
-      <details class="control-card">
-        <summary>Statistical unit</summary>
-        <div class="control-body two-up">
-          <label>Independent unit
-            <select id="stats-unit" data-scope="statistics">
-              <option value="trial">Trial</option><option value="animal">Animal</option>
-            </select>
-          </label>
-          <label>Polar R min<input id="polar-r-min" data-scope="polar" type="number" min="0" max="1" step="0.05" value="0"></label>
-          <label>Polar R max<input id="polar-r-max" data-scope="polar" type="number" min="0" max="1" step="0.05" value="1"></label>
-          <label>Valid points min<input id="polar-valid-min" data-scope="polar" type="number" min="0" max="1" step="0.05" value="0"></label>
-        </div>
-      </details>
-
-      <details class="control-card" open>
-        <summary>Units and figure size</summary>
-        <div class="control-body two-up">
-          <label class="span-two" title="Converts axis ticks, scale bars, and speed labels. Geometry stays in raw data units.">1 data unit =
-            <span class="unit-scale-row">
-              <input id="unit-scale" type="number" min="1e-9" step="any" value="1">
-              <select id="unit-name">
-                <option value="cm" selected>cm</option>
-                <option value="m">m</option>
-                <option value="mm">mm</option>
-                <option value="world units">world units</option>
+        <details class="control-card" open>
+          <summary>Subsets and panels</summary>
+          <div class="control-body two-up">
+            <label class="span-two" id="coordinate-space-row">Coordinate space
+              <select id="coordinate-space" data-scope="full" title="Choose world X/Z arena coordinates, unwrapped treadmill/ball sensor coordinates, or Z/Y altitude profile.">
+                <option value="arena" selected>Arena X / Z (world ground)</option>
+                <option value="sensor" data-requires="sensor">Sensor / treadmill (unwrapped)</option>
+                <option value="altitude" data-requires="altitude">Altitude profile (Z / Y)</option>
               </select>
-            </span>
-          </label>
-          <label title="PNG export pixels per treatment panel">Export panel W<input id="fig-panel-width" type="number" min="640" step="10" value="1600"></label>
-          <label title="PNG export pixels per treatment panel">Export panel H<input id="fig-panel-height" type="number" min="360" step="10" value="900"></label>
-          <label class="span-two">Screen plot height
-            <select id="plot-host-height">
-              <option value="auto" selected>Auto</option>
-              <option value="520">520 px</option>
-              <option value="620">620 px</option>
-              <option value="720">720 px</option>
-              <option value="820">820 px</option>
-              <option value="920">920 px</option>
-            </select>
-          </label>
-          <p class="control-note span-two">Default: 1 data unit = 1 cm. Paths are redrawn at the display pixel ratio, so browser zoom stays sharper than a static bitmap.</p>
-        </div>
-      </details>
+            </label>
+            <label>Split panels
+              <select id="group-by" data-scope="full">
+                <option value="config">Treatment</option>
+                <option value="scene">Scene</option>
+                <option value="vr">VR arena</option>
+                <option value="fly">Animal</option>
+                <option value="folder">Source folder</option>
+                <option value="sex" data-dynamic-cat="sex" hidden>Sex</option>
+                <option value="comment" data-dynamic-cat="comment" hidden>Session comment</option>
+                <option value="experimenter" data-dynamic-cat="experimenter" hidden>Experimenter</option>
+                <option value="stepName" data-dynamic-cat="stepName" hidden>Step name</option>
+                <option value="loopIndex" data-dynamic-cat="loopIndex" hidden>Loop index</option>
+                <option value="swapSide" data-dynamic-cat="swapSide" hidden>Initial swap side</option>
+                <option value="all">All pooled</option>
+              </select>
+            </label>
+            <label>Colour
+              <select id="color-by" data-scope="color">
+                <option value="categorical">Current panels</option>
+                <option value="none">Neutral</option>
+                <option value="fly">Animal</option>
+                <option value="config">Treatment</option>
+                <option value="scene">Scene</option>
+                <option value="vr">VR arena</option>
+                <option value="folder">Source folder</option>
+                <option value="sex" data-dynamic-cat="sex" hidden>Sex</option>
+                <option value="comment" data-dynamic-cat="comment" hidden>Session comment</option>
+                <option value="experimenter" data-dynamic-cat="experimenter" hidden>Experimenter</option>
+                <option value="stepName" data-dynamic-cat="stepName" hidden>Step name</option>
+                <option value="loopIndex" data-dynamic-cat="loopIndex" hidden>Loop index</option>
+                <option value="swapSide" data-dynamic-cat="swapSide" hidden>Initial swap side</option>
+                <option value="roi">ROI outcome</option>
+                <option value="trial">Trial</option>
+                <option value="replicate">Replicate order</option>
+                <option value="time">Local time</option>
+                <option value="speed">Velocity</option>
+                <option value="altitude" data-requires="altitude" hidden>Altitude (Y)</option>
+                <option value="flight" disabled>Flight state</option>
+                <option value="tortuosity">Tortuosity</option>
+              </select>
+            </label>
+            <label>Point budget
+              <input id="point-budget" data-scope="trajectory" type="number" min="10000" step="10000" value="150000" title="Maximum rendered line segments; analysis always uses the retained data.">
+            </label>
+            <label>Panel columns
+              <select id="panel-columns" data-scope="layout" aria-label="Panel columns">
+                <option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option>
+              </select>
+            </label>
+            <label class="check"><input id="spatial-grid" type="checkbox" checked> Spatial grid</label>
+            <label class="check"><input id="show-marginals" type="checkbox"> Marginal profiles</label>
+            <label class="check span-two" title="Pool explicitly matched panel categories in one reflected coordinate frame (M)."><input id="mirror-pool" data-scope="full" type="checkbox"> <span id="mirror-pool-label">Pool matched panel pairs</span></label>
+            <label class="check"><input id="moving-only" data-scope="movement" type="checkbox"> Moving only</label>
+            <label>Walk threshold
+              <input id="walk-threshold" data-scope="movement" type="number" min="0" step="0.01" value="0">
+            </label>
+          </div>
+        </details>
+
+        <details class="control-card animal-card" open>
+          <summary>Animal visibility</summary>
+          <div class="control-body">
+            <div class="visibility-actions">
+              <button class="compact" id="animals-all" type="button" disabled>Show all</button>
+              <button class="compact" id="animals-none" type="button" disabled>Hide all</button>
+              <button class="compact" id="animals-invert" type="button" disabled>Invert</button>
+            </div>
+            <input class="animal-search" id="animal-search-input" type="search" placeholder="Filter animals…" hidden aria-label="Filter animal toggles">
+            <div class="animal-visibility" id="animal-visibility">
+              <span class="empty-control">Load data to choose animals.</span>
+            </div>
+          </div>
+        </details>
+
+        <details class="control-card mirror-card">
+          <summary>Mirror pairing</summary>
+          <div class="control-body">
+            <p class="control-note">Match values from the current panel split. Every pair uses the same mirror line, so the pooled frame remains scientifically interpretable.</p>
+            <div class="mirror-global-controls">
+              <label>Pair within<output id="mirror-group-label">Treatment panels</output></label>
+              <label>Mirror axis<select id="mirror-axis"><option value="x">X · left/right</option><option value="z">Z · forward/back</option></select></label>
+              <label>Mirror line<input id="mirror-coordinate" type="number" step="0.1" value="0"></label>
+            </div>
+            <div class="mirror-pair-list" id="mirror-pair-list"><span class="empty-control">Load data to match treatments.</span></div>
+            <div class="recipe-actions">
+              <button class="compact" id="mirror-pair-add" type="button" disabled>Add pair</button>
+              <button class="compact" id="mirror-pair-clear" type="button" disabled>Clear pairs</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- TAB 2: Filters & Gates -->
+      <div class="sidebar-tab-panel" data-tab-panel="filters">
+        <details class="control-card" id="rig-gates-card" open>
+          <summary>MATREX rig &amp; quality gates</summary>
+          <div class="control-body two-up">
+            <label class="check span-two" id="exclude-empty-rigs-row" title="Automatically exclude unmounted VR arenas or placeholder FlyIDs with zero sensor variance.">
+              <input id="exclude-empty-rigs" data-scope="full" type="checkbox" checked>
+              <span>Exclude empty / unmounted rigs <small id="empty-rig-badge"></small></span>
+            </label>
+            <label class="span-two" id="min-steering-var-row" title="Minimum orientation or steering angular variance per trial; excludes tethered animals sitting motionless with fake R = 1.0.">
+              Min steering variance
+              <input id="min-steering-var" data-scope="full" type="number" min="0" step="0.001" value="0">
+            </label>
+            <label>Jump threshold<input id="jump-threshold" data-scope="full" type="number" min="0" step="0.01" value="0"></label>
+            <label>Buffer (ms)<input id="jump-buffer" data-scope="full" type="number" min="0" step="10" value="100"></label>
+            <label>Min displacement<input id="min-displacement" data-scope="full" type="number" min="0" step="0.001" value="0"></label>
+            <label>Trim each edge (s)<input id="edge-trim" data-scope="full" type="number" min="0" step="0.5" value="0"></label>
+          </div>
+        </details>
+
+        <details class="control-card" id="flight-controls" hidden open>
+          <summary>Flight</summary>
+          <div class="control-body two-up">
+            <label class="check span-two" title="Keep the selected colours and mute known non-flying portions."><input id="dim-non-flying" type="checkbox"> Dim non-flying intervals</label>
+            <label class="check span-two"><input id="flight-only" data-scope="full" type="checkbox"> Filter by trial flight time</label>
+            <label>Minimum flying (%)<input id="minimum-flight-percent" data-scope="full" type="number" min="0" max="100" step="1" value="80"></label>
+            <label>Variance override (rad²)<input id="flight-variance-threshold" data-scope="flight" type="number" min="0" step="any" placeholder="Use saved state" aria-describedby="flight-help"></label>
+            <p class="control-note span-two" id="flight-help"></p>
+          </div>
+        </details>
+
+        <details class="control-card" open>
+          <summary>Targets and ROI mask</summary>
+          <div class="control-body two-up">
+            <label class="check"><input id="roi-show" type="checkbox" checked> Show target rings</label>
+            <label>Reach radius<input id="roi-reach" data-scope="full" type="number" min="0.01" step="0.1" value="3"></label>
+            <label class="check"><input id="roi-entered" data-scope="full" type="checkbox"> Reached trials only</label>
+            <label class="check"><input id="roi-trim" data-scope="full" type="checkbox"> Trim after ROI exit</label>
+            <label class="span-two">Expected right fraction<input id="roi-null-probability" data-scope="roi" type="number" min="0" max="1" step="0.01" value="0.5" aria-describedby="roi-choice-help"></label>
+            <p class="control-note span-two" id="roi-choice-help">Exact two-sided binomial test of right versus left among decisive first reaches. Ties and unreached trials are reported separately.</p>
+          </div>
+        </details>
+
+        <details class="control-card" open>
+          <summary>Statistical unit &amp; Polar R</summary>
+          <div class="control-body two-up">
+            <label class="span-two">Independent unit
+              <select id="stats-unit" data-scope="statistics">
+                <option value="trial">Trial (segment)</option><option value="animal">Animal (mean per fly@VR)</option>
+              </select>
+            </label>
+            <label>Polar R min<input id="polar-r-min" data-scope="polar" type="number" min="0" max="1" step="0.02" value="0"></label>
+            <label>Polar R max<input id="polar-r-max" data-scope="polar" type="number" min="0" max="1" step="0.02" value="1"></label>
+            <label class="span-two">Valid points min<input id="polar-valid-min" data-scope="polar" type="number" min="0" max="1" step="0.05" value="0"></label>
+          </div>
+        </details>
+
+        <details class="control-card" open>
+          <summary>Category &amp; range filters</summary>
+          <div class="control-body">
+            <div id="category-filters" class="category-filters"></div>
+            <div class="range-filters" id="range-filters"></div>
+          </div>
+        </details>
+      </div>
+
+      <!-- TAB 3: Style & Recipe -->
+      <div class="sidebar-tab-panel" data-tab-panel="style">
+        <details class="control-card" open>
+          <summary>Units and figure size</summary>
+          <div class="control-body two-up">
+            <label class="span-two" title="Converts axis ticks, scale bars, and speed labels. Geometry stays in raw data units.">
+              <span>1 data unit = <span class="unit-auto-badge" id="unit-auto-badge" hidden>Auto</span></span>
+              <span class="unit-scale-row">
+                <input id="unit-scale" type="number" min="1e-9" step="any" value="1">
+                <select id="unit-name">
+                  <option value="cm" selected>cm</option>
+                  <option value="m">m</option>
+                  <option value="mm">mm</option>
+                  <option value="world units">world units</option>
+                </select>
+              </span>
+            </label>
+            <label title="PNG export pixels per treatment panel">Export panel W<input id="fig-panel-width" type="number" min="640" step="10" value="1600"></label>
+            <label title="PNG export pixels per treatment panel">Export panel H<input id="fig-panel-height" type="number" min="360" step="10" value="900"></label>
+            <label class="span-two">Screen plot height
+              <select id="plot-host-height">
+                <option value="auto" selected>Auto</option>
+                <option value="520">520 px</option>
+                <option value="620">620 px</option>
+                <option value="720">720 px</option>
+                <option value="820">820 px</option>
+                <option value="920">920 px</option>
+              </select>
+            </label>
+            <p class="control-note span-two">Units auto-adapt from MATREX scene metadata when untouched. Paths render at native display pixel ratio.</p>
+          </div>
+        </details>
+
+        <details class="control-card" open>
+          <summary>Plot display names</summary>
+          <div class="control-body">
+            <label>Label set<select id="label-axis">
+              <option value="config">Treatments</option><option value="scene">Scenes</option>
+              <option value="vr">VR arenas</option><option value="fly">Animals</option>
+              <option value="folder">Source folders</option>
+              <option value="sex" data-dynamic-cat="sex" hidden>Sex</option>
+              <option value="comment" data-dynamic-cat="comment" hidden>Session comments</option>
+              <option value="experimenter" data-dynamic-cat="experimenter" hidden>Experimenters</option>
+              <option value="stepName" data-dynamic-cat="stepName" hidden>Step names</option>
+              <option value="loopIndex" data-dynamic-cat="loopIndex" hidden>Loop indices</option>
+              <option value="swapSide" data-dynamic-cat="swapSide" hidden>Swap sides</option>
+            </select></label>
+            <div class="label-editor" id="panel-labels">
+              <span class="empty-control">Load data to edit plot labels.</span>
+            </div>
+          </div>
+        </details>
+
+        <details class="control-card" open>
+          <summary>Panel order</summary>
+          <div class="control-body">
+            <p class="control-note">Drag panels or use the arrows. The order applies to every linked view.</p>
+            <div class="panel-order" id="panel-order"><span class="empty-control">Load data to reorder panels.</span></div>
+          </div>
+        </details>
+
+        <details class="control-card" open>
+          <summary>View recipe (JSON)</summary>
+          <div class="control-body recipe-editor">
+            <p class="control-note">A readable record of the source, subsets, analysis gates, labels, ordering, and visual settings.</p>
+            <textarea id="recipe-json" rows="9" spellcheck="false" placeholder="Capture the current view or paste a recipe here."></textarea>
+            <div class="recipe-actions">
+              <button class="compact" id="recipe-capture" type="button">Capture</button>
+              <button class="compact" id="recipe-apply" type="button">Apply</button>
+              <button class="compact" id="recipe-copy" type="button">Copy</button>
+              <button class="compact" id="recipe-download" type="button">Download</button>
+            </div>
+          </div>
+        </details>
+      </div>
     </aside>
 
     <main class="workspace" id="workspace">
       <nav class="view-rail" aria-label="Analysis views">
-        <button class="rail-action rail-menu" id="controls-toggle" type="button" aria-expanded="false" aria-controls="analysis-sidebar" aria-label="Open analysis controls"><span class="rail-menu-icon" aria-hidden="true">☰</span><span class="rail-menu-label">Controls</span></button>
+        <button class="rail-action rail-menu" id="controls-toggle" type="button" aria-expanded="false" aria-controls="analysis-sidebar" aria-label="Open analysis controls (F)" title="Toggle analysis controls (F)"><span class="rail-menu-icon" aria-hidden="true">☰</span><span class="rail-menu-label">Controls</span></button>
         <div class="rail-brand" aria-label="daarideepa"><img class="rail-brand-logo" src="/static/daarideepa.png" alt=""><b>daarideepa</b></div>
         <button class="icon-button rail-step" id="view-prev" type="button" aria-label="Previous view">‹</button>
-        <div class="view-rail-track" title="Scroll here or use ↑/↓ to move between workspaces. Within Explore, use ←/→ for Paths, Occupancy, Flow, Polar, Transitions, and Overview.">
+        <div class="view-rail-track" title="Keys 1–7 or ↑/↓ switch workspaces. Within Explore, ←/→ switches spatial layers.">
           <button type="button" data-view-button="trajectory" class="active">Explore</button>
           <span class="rail-divider" aria-hidden="true"></span>
           <button type="button" data-view-button="roi">Targets</button>
@@ -262,28 +315,58 @@
           <button type="button" data-view-button="diagnostics">Diagnostics</button>
         </div>
         <button class="icon-button rail-step" id="view-next" type="button" aria-label="Next view">›</button>
-        <div class="workspace-kpi" id="workspace-kpi" aria-live="polite" title="Currently visible trials, animals, and retained samples"></div>
+        <div class="rail-spacer" aria-hidden="true"></div>
         <div class="rail-context" aria-live="polite"><b id="view-title">Paths</b><span id="view-subtitle">Spatial trajectories</span></div>
-        <button class="rail-action curtain-action" id="curtain-toggle" type="button" aria-expanded="false" aria-controls="curtain-palette" aria-keyshortcuts="C" title="Curtain observer (C): add, select, combine, resize, or delete shared spatial rings"><span class="curtain-icon" aria-hidden="true"></span>Curtain</button>
+
+        <div class="sibling-stepper" id="sibling-stepper" hidden title="Step through sibling experiment folders (Shift+[ / Shift+])">
+          <button type="button" id="sibling-prev" aria-label="Previous sibling folder">◀</button>
+          <span class="sibling-label" id="sibling-label"></span>
+          <button type="button" id="sibling-next" aria-label="Next sibling folder">▶</button>
+        </div>
+
+        <div class="workspace-kpi" id="workspace-kpi" aria-live="polite" title="Currently visible trials, animals, and retained samples"></div>
+
+        <button class="rail-action curtain-action" id="curtain-toggle" type="button" aria-expanded="false" aria-controls="curtain-palette" title="Curtain ring observer (O): add, combine, resize, or delete shared spatial rings"><span class="curtain-icon" aria-hidden="true"></span><span class="curtain-label">Curtain</span></button>
+
         <details class="source-popover" id="source-popover">
-          <summary>Source</summary>
+          <summary title="Open data source &amp; server folder browser">Source</summary>
           <form class="source-form" id="source-form">
-            <label for="source-input">CSV, folder, or recursive glob</label>
-            <div class="source-row">
-              <input id="source-input" name="source" autocomplete="off" placeholder="Drop any folder or CSVs, or paste a path">
-              <button class="primary" id="load-button" type="submit">Load</button>
+            <div>
+              <label for="source-input">CSV, folder, or recursive glob</label>
+              <div class="source-row">
+                <input id="source-input" name="source" autocomplete="off" placeholder="Drop any folder/CSVs, paste a path, or browse below">
+                <button class="primary" id="load-button" type="submit">Load</button>
+              </div>
+            </div>
+            <div class="source-error-banner" id="source-error-banner" role="alert" hidden>
+              <span id="source-error-text"></span>
+              <button class="icon-button" id="source-error-dismiss" type="button" aria-label="Dismiss error">×</button>
             </div>
             <div class="source-actions">
-              <button class="quiet" id="choose-folder-button" type="button">Choose folder…</button>
-              <button class="quiet" id="choose-files-button" type="button">Choose CSVs…</button>
               <button class="quiet" id="load-demo-button" type="button">Load sample</button>
+              <button class="quiet" id="choose-folder-button" type="button">Upload / pick folder…</button>
+              <button class="quiet" id="choose-files-button" type="button">Pick CSVs…</button>
             </div>
             <input id="folder-picker" type="file" webkitdirectory multiple hidden>
             <input id="files-picker" type="file" accept=".csv,.gz,.json" multiple hidden>
+
+            <div class="source-browser" id="source-browser">
+              <div class="source-roots" id="source-roots" aria-label="Data roots"></div>
+              <div class="source-browser-bar">
+                <button class="compact" id="source-up-button" type="button" title="Parent folder">↑ Up</button>
+                <div class="source-breadcrumbs" id="source-breadcrumbs" aria-label="Current directory"></div>
+                <input class="source-filter-input" id="source-filter-input" type="search" placeholder="Filter folders…" aria-label="Filter subfolders">
+              </div>
+              <div class="source-entries" id="source-entries" role="list" aria-label="Server folders">
+                <span class="empty-control">Open Source to browse local &amp; mounted experiment drives.</span>
+              </div>
+              <div class="source-recents" id="source-recents" hidden></div>
+            </div>
           </form>
         </details>
+
         <details class="source-popover live-controls" id="live-controls" hidden>
-          <summary>Live <span id="connection" role="status">Connecting…</span></summary>
+          <summary>Live <span id="connection" role="status"></span></summary>
           <div class="live-controls-content">
             <form class="connection-form" id="connect-form">
               <label>Publisher <input id="endpoint" value="tcp://127.0.0.1:9880" spellcheck="false" disabled></label>
@@ -310,14 +393,22 @@
             <p id="live-error" role="alert"></p>
           </div>
         </details>
+
+        <button class="rail-action cmdk-trigger" id="cmdk-button" type="button" title="Quick switcher &amp; command palette (⌘K or /)"><span>Jump</span><kbd>⌘K</kbd></button>
+
         <div class="status-dock" id="status-dock" role="status" aria-live="polite" aria-atomic="true" aria-describedby="status-detail" tabindex="0" title="Waiting for data">
           <span class="status-light" aria-hidden="true"></span><b id="status-title">Waiting for data</b>
-          <small id="status-detail">Load the sample from Source, enter a path, or drop a folder here.</small>
+          <small id="status-detail">Load the sample from Source, browse a drive, or drop a folder here.</small>
           <progress id="load-progress" max="100" value="0" hidden aria-label="Dataset loading progress"></progress>
         </div>
-        <button class="rail-action" id="rail-clean-button" type="button" title="Toggle distraction-free clean presentation view">Clean</button>
+
+        <button class="rail-action" id="rail-clean-button" type="button" title="Toggle distraction-free clean presentation view (C)">Clean</button>
         <button class="rail-action primary-outline" id="download-plot-button" type="button" title="Download high-resolution talk-ready PNG">PNG</button>
+        <button class="rail-action" id="download-svg-button" type="button" title="Download crisp vector SVG of the active figure">SVG</button>
+        <button class="icon-button" id="shortcut-help-button" type="button" aria-label="Keyboard shortcuts (?)" title="Keyboard shortcuts (?)">?</button>
       </nav>
+
+      <div class="filter-pill-bar" id="active-filter-bar" hidden aria-label="Active filters and subsets"></div>
 
       <section class="tool-palette curtain-palette" id="curtain-palette" hidden aria-label="Curtain-ring observer">
         <header><div><b>Curtain observer</b><small>Drag a centre or edge on Paths, Occupancy, Flow, or Transitions.</small></div><button class="icon-button" id="curtain-close" type="button" aria-label="Close curtain controls">×</button></header>
@@ -347,163 +438,194 @@
           <label class="overview-mode">Overview<select id="overview-grouping" aria-label="Overview detail">
             <option value="pooled">Pooled · 4 views</option><option value="panels" selected>All panels × 4</option>
           </select></label>
-          <button class="hud-action" id="hud-reset-view" type="button" disabled title="Reset pan and zoom across all spatial views">↺ Reset view</button>
+          <div class="quick-pills hud-coord-pills" id="hud-coord-pills" data-sync-select="coordinate-space" role="group" aria-label="Coordinate space" hidden>
+            <button type="button" data-value="arena" class="active">Arena X/Z</button>
+            <button type="button" data-value="sensor" data-requires="sensor">Sensor</button>
+            <button type="button" data-value="altitude" data-requires="altitude">Altitude Z/Y</button>
+          </div>
+          <button class="hud-action" id="hud-reset-view" type="button" disabled title="Reset pan and zoom across all spatial views (R)">↺ Reset view</button>
           <span class="curtain-state" id="curtain-state" hidden>Curtain off</span>
           <button id="ring-quick-add" type="button" hidden aria-hidden="true" tabindex="-1">Add</button>
           <button id="ring-quick-delete" type="button" hidden aria-hidden="true" tabindex="-1">Delete</button>
         </div>
+
         <div class="explore-grid">
-      <button class="curtain-center" id="curtain-center" type="button" aria-label="Open the shared curtain observer"><span aria-hidden="true"></span><b>Curtain</b></button>
-      <article class="lens-panel hero-section" id="trajectory-section" data-view="trajectory">
-        <div class="section-heading">
-          <div><span class="section-kicker">Spatial paths</span><h2>Trajectory field</h2></div>
-          <div class="section-summary" id="trajectory-summary">Load data to begin.</div>
-        </div>
-        <div class="plot-card spatial-card">
-          <div class="plot-toolbar primary-toolbar">
-            <button class="compact playback-toggle" id="play-button" type="button" disabled aria-pressed="false">▶ Play</button>
-            <label>Displayed trials <input id="trial-fraction" type="range" min="1" max="100" value="100"></label>
-            <output id="fraction-output">100%</output>
-            <button class="compact" id="resample-button" type="button" disabled>New sample</button>
-            <details class="context-settings path-settings"><summary>Path style</summary><div class="context-settings-panel">
-              <label>Line width<input id="trajectory-width" type="range" min="0.5" max="3" step="0.05" value="1.1"></label>
-              <label>Opacity<input id="trajectory-opacity" type="range" min="0.03" max="1" step="0.01" value="0.50"></label>
-              <small class="span-two">The point budget controls decimation only; filters and statistics still use every retained sample.</small>
-            </div></details>
-            <details class="context-settings playback-settings"><summary>Playback settings</summary><div class="context-settings-panel">
-              <label>Mode<select id="playback-scope"><option value="all">All segments together</option><option value="single">One segment</option><option value="sequential">Sequential · experiment order (VR after VR)</option></select></label>
-              <button class="compact trial-stepper" id="trial-prev" type="button" disabled aria-label="Previous segment">←</button>
-              <label class="trial-picker">Segment<select id="playback-trial" disabled><option value="">Choose a segment</option></select></label>
-              <button class="compact trial-stepper" id="trial-next" type="button" disabled aria-label="Next segment">→</button>
-              <label>All-segment cap<select id="playback-cap"><option value="95">p95 duration</option><option value="99">p99 duration</option><option value="max">Maximum</option></select></label>
-              <label>Speed<select id="playback-speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
-              <input class="scrubber" id="time-scrubber" type="range" min="0" max="1" value="1" step="0.001" disabled aria-label="Playback position">
-              <output id="time-output">all time</output>
-            </div></details>
-            <span class="segment-inspector" id="segment-inspector">Click near a path to inspect its exact segment.</span>
-          </div>
-          <div class="plot-host large" id="trajectory-plot" aria-label="Trajectory plot"></div>
-          <div class="plot-hint">Drag to pan · wheel or pinch to zoom · Shift + wheel scrolls the page · double-click resets · drag a ring centre or edge · one X unit = one Z unit</div>
-        </div>
-      </article>
+          <button class="curtain-center" id="curtain-center" type="button" aria-label="Open the shared curtain observer"><span aria-hidden="true"></span><b>Curtain</b></button>
 
-      <article class="lens-panel" id="occupancy-section" data-view="occupancy">
-        <div class="section-heading">
-          <div><span class="section-kicker">Spatial density</span><h2>Occupancy</h2></div>
-        </div>
-        <div class="plot-card">
-          <div class="lens-toolbar">
-            <div class="quick-pills" data-sync-select="heat-metric" role="group" aria-label="Occupancy metric">
-              <button type="button" data-value="time" class="active">Seconds</button>
-              <button type="button" data-value="count">Samples</button>
-              <button type="button" data-value="percent">Percent</button>
+          <article class="lens-panel hero-section" id="trajectory-section" data-view="trajectory">
+            <div class="section-heading">
+              <div><span class="section-kicker">Spatial paths</span><h2>Trajectory field</h2></div>
+              <div class="section-summary" id="trajectory-summary">Load data to begin.</div>
             </div>
-            <div class="quick-pills" data-sync-select="heat-scale" role="group" aria-label="Occupancy scale">
-              <button type="button" data-value="linear" class="active">Linear</button>
-              <button type="button" data-value="log">Log</button>
+            <div class="plot-card spatial-card">
+              <div class="plot-toolbar primary-toolbar">
+                <button class="compact playback-toggle" id="play-button" type="button" disabled aria-pressed="false" title="Play or pause trajectory animation (Space)">▶ Play</button>
+                <label>Displayed trials <input id="trial-fraction" type="range" min="1" max="100" value="100"></label>
+                <output id="fraction-output">100%</output>
+                <button class="compact" id="resample-button" type="button" disabled>New sample</button>
+                <details class="context-settings path-settings"><summary>Path style</summary><div class="context-settings-panel">
+                  <label>Line width<input id="trajectory-width" type="range" min="0.5" max="3" step="0.05" value="1.1"></label>
+                  <label>Opacity<input id="trajectory-opacity" type="range" min="0.03" max="1" step="0.01" value="0.50"></label>
+                  <small class="span-two">The point budget controls decimation only; filters and statistics still use every retained sample.</small>
+                </div></details>
+                <details class="context-settings playback-settings"><summary>Playback settings</summary><div class="context-settings-panel">
+                  <label>Mode<select id="playback-scope"><option value="all">All segments together</option><option value="single">One segment</option><option value="sequential">Sequential · experiment order</option></select></label>
+                  <button class="compact trial-stepper" id="trial-prev" type="button" disabled aria-label="Previous segment ([)" title="Previous segment ([)">←</button>
+                  <label class="trial-picker">Segment<select id="playback-trial" disabled><option value="">Choose a segment</option></select></label>
+                  <button class="compact trial-stepper" id="trial-next" type="button" disabled aria-label="Next segment (])" title="Next segment (])">→</button>
+                  <label>Duration cap<select id="playback-cap"><option value="95">p95 duration</option><option value="99">p99 duration</option><option value="max">Maximum</option></select></label>
+                  <div class="playback-scrubber-row">
+                    <label>Speed<select id="playback-speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+                    <input class="scrubber" id="time-scrubber" type="range" min="0" max="1" value="1" step="0.001" disabled aria-label="Playback position">
+                    <output id="time-output">all time</output>
+                  </div>
+                </div></details>
+                <span class="segment-inspector" id="segment-inspector" title="Click near any path to pin &amp; inspect its trial">Click near a path to inspect its exact segment.</span>
+              </div>
+              <div class="plot-host large" id="trajectory-plot" aria-label="Trajectory plot">
+                <div class="empty-welcome" id="empty-welcome">
+                  <div class="empty-welcome-card">
+                    <img src="/static/daarideepa.png" alt="">
+                    <h3>Explore MATREX VR trajectories</h3>
+                    <p>Load a synthetic choice experiment, browse folders on local or external drives, or drop any recording folder directly onto this window.</p>
+                    <div class="empty-welcome-actions">
+                      <button class="primary" id="welcome-sample-btn" type="button">Load sample dataset</button>
+                      <button class="primary-outline" id="welcome-browse-btn" type="button">Browse folders…</button>
+                      <button class="quiet" id="welcome-cmdk-btn" type="button">Quick switcher <kbd>⌘K</kbd></button>
+                    </div>
+                    <div class="empty-welcome-shortcuts">
+                      <span><kbd>1</kbd>–<kbd>7</kbd> Workspaces</span>
+                      <span><kbd>←</kbd><kbd>→</kbd> Layers</span>
+                      <span><kbd>F</kbd> Controls</span>
+                      <span><kbd>?</kbd> All shortcuts</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="plot-hint">
+                <span id="trajectory-hint-text">Drag to pan · wheel to zoom · Shift + wheel scrolls page · double-click resets · click a path to inspect · 1 data unit = 1 cm</span>
+                <span class="scroll-escape-pill">Shift + wheel scrolls down to more panels ↓</span>
+              </div>
             </div>
-            <details class="context-settings"><summary>Heatmap settings</summary><div class="context-settings-panel inline-controls">
-              <label>Metric<select id="heat-metric"><option value="time">Seconds</option><option value="count">Samples</option><option value="percent">Percent</option></select></label>
-              <label>Scale<select id="heat-scale"><option value="linear">Linear</option><option value="log">Log</option></select></label>
-              <label>Colour limits<select id="heat-range-mode"><option value="percentile">Percentiles</option><option value="absolute">Values</option></select></label>
-              <label>Colour min<input id="heat-cmin" type="number" step="0.1" value="0"></label>
-              <label>Colour max<input id="heat-cmax" type="number" step="0.1" value="99"></label>
-              <label>Grid size<input id="bin-size" data-scope="spatial" type="number" min="0" step="0.01" placeholder="Auto"></label>
-              <label>Central %<input id="bound-percent" data-scope="spatial" type="number" min="50" max="100" value="98"></label>
-              <label class="check" title="On: the origin is the centre of one cell. Off: the origin is the shared corner of four cells."><input id="grid-center-origin" data-scope="spatial" type="checkbox" checked> Centre a cell on origin</label>
-            </div></details>
-          </div>
-          <div class="plot-host" id="heatmap-plot" aria-label="Occupancy heatmap"></div>
-        </div>
-      </article>
+          </article>
 
-      <article class="lens-panel" id="direction-section" data-view="direction">
-        <div class="section-heading">
-          <div><span class="section-kicker">Circular mean by cell</span><h2>Local direction field</h2></div>
-        </div>
-        <div class="plot-card">
-          <div class="lens-toolbar">
-            <div class="quick-pills" data-sync-select="angle-source" role="group" aria-label="Direction source">
-              <button type="button" data-value="orientation" class="active">Body orientation</button>
-              <button type="button" data-value="movement">Movement heading</button>
+          <article class="lens-panel" id="occupancy-section" data-view="occupancy">
+            <div class="section-heading">
+              <div><span class="section-kicker">Spatial density</span><h2>Occupancy</h2></div>
             </div>
-            <div class="quick-pills" data-sync-select="flow-color-mode" role="group" aria-label="Flow colour encoding">
-              <button type="button" data-value="direction" class="active">Direction hue</button>
-              <button type="button" data-value="neutral">Neutral</button>
+            <div class="plot-card">
+              <div class="lens-toolbar">
+                <div class="quick-pills" data-sync-select="heat-metric" role="group" aria-label="Occupancy metric">
+                  <button type="button" data-value="time" class="active">Seconds</button>
+                  <button type="button" data-value="count">Samples</button>
+                  <button type="button" data-value="percent">Percent</button>
+                </div>
+                <div class="quick-pills" data-sync-select="heat-scale" role="group" aria-label="Occupancy scale">
+                  <button type="button" data-value="linear" class="active">Linear</button>
+                  <button type="button" data-value="log">Log</button>
+                </div>
+                <details class="context-settings"><summary>Heatmap settings</summary><div class="context-settings-panel inline-controls">
+                  <label>Metric<select id="heat-metric"><option value="time">Seconds</option><option value="count">Samples</option><option value="percent">Percent</option></select></label>
+                  <label>Scale<select id="heat-scale"><option value="linear">Linear</option><option value="log">Log</option></select></label>
+                  <label>Colour limits<select id="heat-range-mode"><option value="percentile">Percentiles</option><option value="absolute">Values</option></select></label>
+                  <label>Colour min<input id="heat-cmin" type="number" step="0.1" value="0"></label>
+                  <label>Colour max<input id="heat-cmax" type="number" step="0.1" value="99"></label>
+                  <label>Grid size<input id="bin-size" data-scope="spatial" type="number" min="0" step="0.01" placeholder="Auto"></label>
+                  <label>Central %<input id="bound-percent" data-scope="spatial" type="number" min="50" max="100" value="98"></label>
+                  <label class="check span-two" title="On: the origin is the centre of one cell. Off: the origin is the shared corner of four cells."><input id="grid-center-origin" data-scope="spatial" type="checkbox" checked> Centre a cell on origin</label>
+                </div></details>
+              </div>
+              <div class="plot-host" id="heatmap-plot" aria-label="Occupancy heatmap"></div>
             </div>
-            <details class="context-settings"><summary>Flow settings</summary><div class="context-settings-panel inline-controls flow-controls">
-              <label>Direction source<select id="angle-source" data-scope="movement" title="Body orientation uses the recorded facing angle; movement heading uses successive X/Z positions."><option value="orientation">Body orientation</option><option value="movement">Movement heading</option></select></label>
-              <label>Abundance<select id="flow-metric"><option value="count">Samples</option><option value="time">Seconds</option></select></label>
-              <label>Colour encoding<select id="flow-color-mode" title="Direction uses a perceptually balanced cyclic hue; neutral removes hue as an encoding."><option value="direction">Direction hue</option><option value="neutral">Neutral</option></select></label>
-              <label>Particle motion<select id="flow-velocity-mode" title="Illustrative motion emphasizes abundance and directedness; measured velocity uses the recorded mean velocity per cell."><option value="illustrative" selected>Illustrative</option><option value="measured">Measured velocity</option></select></label>
-              <label>Limits<select id="flow-range-mode"><option value="percentile">Percentiles</option><option value="absolute">Values</option></select></label>
-              <label>Minimum<input id="flow-cmin" type="number" step="0.1" value="0"></label>
-              <label>Maximum<input id="flow-cmax" type="number" step="0.1" value="99"></label>
-              <label title="Particle births per occupied cell, scaled by abundance.">Emission density<input id="particle-rate" type="range" min="0.2" max="3" step="0.1" value="1"></label>
-              <label title="Visible history, constrained to roughly one local grid cell.">Trail persistence<input id="trail-length" type="range" min="0.25" max="3" step="0.05" value="1"></label>
-              <label title="Display-time multiplier; it does not change the underlying measured direction or velocity.">Playback speed<input id="flow-speed" type="range" min="0.25" max="3" step="0.05" value="1"></label>
-              <label title="Scales angular spread inferred from resultant length R (R near 1 is aligned; R near 0 is diffuse).">Angular spread<input id="flow-variability" type="range" min="0" max="2" step="0.05" value="1"></label>
-            </div></details>
-          </div>
-          <div class="plot-host" id="direction-plot" aria-label="Local direction field"></div>
-        </div>
-      </article>
+          </article>
 
-      <article class="lens-panel" id="polar-section" data-view="polar">
-        <div class="section-heading">
-          <div><span class="section-kicker">Trial resultants</span><h2>Polar direction</h2></div>
-          <div class="section-summary" id="polar-summary"></div>
-        </div>
-        <div class="plot-card">
-          <div class="lens-toolbar">
-            <div class="quick-pills" data-sync-select="polar-mode" role="group" aria-label="Polar representation">
-              <button type="button" data-value="vectors" class="active">Vectors</button>
-              <button type="button" data-value="histogram">Histogram</button>
-              <button type="button" data-value="density">Density</button>
+          <article class="lens-panel" id="direction-section" data-view="direction">
+            <div class="section-heading">
+              <div><span class="section-kicker">Circular mean by cell</span><h2>Local direction field</h2></div>
             </div>
-            <div class="quick-pills" data-sync-select="polar-angle-source" role="group" aria-label="Polar angle source">
-              <button type="button" data-value="orientation" class="active">Body</button>
-              <button type="button" data-value="movement">Movement</button>
+            <div class="plot-card">
+              <div class="lens-toolbar">
+                <div class="quick-pills" data-sync-select="angle-source" role="group" aria-label="Direction source">
+                  <button type="button" data-value="orientation" class="active">Body orientation</button>
+                  <button type="button" data-value="movement">Movement heading</button>
+                </div>
+                <div class="quick-pills" data-sync-select="flow-color-mode" role="group" aria-label="Flow colour encoding">
+                  <button type="button" data-value="direction" class="active">Direction hue</button>
+                  <button type="button" data-value="neutral">Neutral</button>
+                </div>
+                <details class="context-settings"><summary>Flow settings</summary><div class="context-settings-panel inline-controls flow-controls">
+                  <label>Direction source<select id="angle-source" data-scope="movement" title="Body orientation uses the recorded facing angle; movement heading uses successive X/Z positions."><option value="orientation">Body orientation</option><option value="movement">Movement heading</option></select></label>
+                  <label>Abundance<select id="flow-metric"><option value="count">Samples</option><option value="time">Seconds</option></select></label>
+                  <label>Colour encoding<select id="flow-color-mode" title="Direction uses a perceptually balanced cyclic hue; neutral removes hue as an encoding."><option value="direction">Direction hue</option><option value="neutral">Neutral</option></select></label>
+                  <label>Particle motion<select id="flow-velocity-mode" title="Illustrative motion emphasizes abundance and directedness; measured velocity uses the recorded mean velocity per cell."><option value="illustrative" selected>Illustrative</option><option value="measured">Measured velocity</option></select></label>
+                  <label>Limits<select id="flow-range-mode"><option value="percentile">Percentiles</option><option value="absolute">Values</option></select></label>
+                  <label>Minimum<input id="flow-cmin" type="number" step="0.1" value="0"></label>
+                  <label>Maximum<input id="flow-cmax" type="number" step="0.1" value="99"></label>
+                  <label title="Particle births per occupied cell, scaled by abundance.">Emission density<input id="particle-rate" type="range" min="0.2" max="3" step="0.1" value="1"></label>
+                  <label title="Visible history, constrained to roughly one local grid cell.">Trail persistence<input id="trail-length" type="range" min="0.25" max="3" step="0.05" value="1"></label>
+                  <label title="Display-time multiplier; it does not change the underlying measured direction or velocity.">Playback speed<input id="flow-speed" type="range" min="0.25" max="3" step="0.05" value="1"></label>
+                  <label title="Scales angular spread inferred from resultant length R (R near 1 is aligned; R near 0 is diffuse).">Angular spread<input id="flow-variability" type="range" min="0" max="2" step="0.05" value="1"></label>
+                </div></details>
+              </div>
+              <div class="plot-host" id="direction-plot" aria-label="Local direction field"></div>
             </div>
-            <div class="quick-pills" data-sync-select="stats-unit" role="group" aria-label="Statistical unit">
-              <button type="button" data-value="trial" class="active">Trial</button>
-              <button type="button" data-value="animal">Animal</button>
-            </div>
-            <details class="context-settings"><summary>Polar display</summary><div class="context-settings-panel inline-controls">
-              <label>Direction source<select id="polar-angle-source" data-scope="movement" title="Body orientation uses the recorded facing angle; movement heading uses successive X/Z positions."><option value="orientation">Body orientation</option><option value="movement">Movement heading</option></select></label>
-              <label>Representation<select id="polar-mode" data-scope="polar"><option value="vectors">Resultant vectors</option><option value="histogram">Resultant histogram</option><option value="density">All-heading density</option></select></label>
-              <small class="span-two">The direction source applies to resultants, the R filter, all-heading density, flow, heading plots, and circular statistics. Vectors summarize each replicate.</small>
-            </div></details>
-          </div>
-          <div class="plot-host" id="polar-plot" aria-label="Polar direction plot"></div>
-        </div>
-      </article>
+          </article>
 
-      <article class="lens-panel" id="transitions-section" data-view="transitions">
-        <div class="section-heading"><div><span class="section-kicker">Cell entry outcomes</span><h2>Transition observer</h2></div></div>
-        <div class="plot-card">
-          <div class="lens-toolbar">
-            <div class="quick-pills" data-sync-select="transition-outcome" role="group" aria-label="Transition outcome">
-              <button type="button" data-value="crossed" class="active">Crossed opposite</button>
-              <button type="button" data-value="ended">Ended opposite</button>
+          <article class="lens-panel" id="polar-section" data-view="polar">
+            <div class="section-heading">
+              <div><span class="section-kicker">Trial resultants</span><h2>Polar direction</h2></div>
+              <div class="section-summary" id="polar-summary"></div>
             </div>
-            <div class="quick-pills" data-sync-select="transition-display" role="group" aria-label="Transition metric">
-              <button type="button" data-value="fraction" class="active">Fraction (%)</button>
-              <button type="button" data-value="count">Count (n)</button>
+            <div class="plot-card">
+              <div class="lens-toolbar">
+                <div class="quick-pills" data-sync-select="polar-mode" role="group" aria-label="Polar representation">
+                  <button type="button" data-value="vectors" class="active">Vectors</button>
+                  <button type="button" data-value="histogram">Histogram</button>
+                  <button type="button" data-value="density">Density</button>
+                </div>
+                <div class="quick-pills" data-sync-select="polar-angle-source" role="group" aria-label="Polar angle source">
+                  <button type="button" data-value="orientation" class="active">Body</button>
+                  <button type="button" data-value="movement">Movement</button>
+                </div>
+                <div class="quick-pills" data-sync-select="stats-unit" role="group" aria-label="Statistical unit">
+                  <button type="button" data-value="trial" class="active">Trial</button>
+                  <button type="button" data-value="animal">Animal</button>
+                </div>
+                <details class="context-settings"><summary>Polar display</summary><div class="context-settings-panel inline-controls">
+                  <label>Direction source<select id="polar-angle-source" data-scope="movement" title="Body orientation uses the recorded facing angle; movement heading uses successive X/Z positions."><option value="orientation">Body orientation</option><option value="movement">Movement heading</option></select></label>
+                  <label>Representation<select id="polar-mode" data-scope="polar"><option value="vectors">Resultant vectors</option><option value="histogram">Resultant histogram</option><option value="density">All-heading density</option></select></label>
+                  <small class="span-two">The direction source applies to resultants, the R filter, all-heading density, flow, heading plots, and circular statistics. Click any vector tip to inspect its trial.</small>
+                </div></details>
+              </div>
+              <div class="plot-host" id="polar-plot" aria-label="Polar direction plot"></div>
             </div>
-            <details class="context-settings"><summary>Transition settings</summary><div class="context-settings-panel inline-controls transition-controls">
-              <label>Outcome<select id="transition-outcome"><option value="crossed">Crossed opposite half</option><option value="ended">Ended opposite half</option></select></label>
-              <label>Display<select id="transition-display"><option value="fraction">Fraction</option><option value="count">Count</option></select></label>
-              <label>Minimum support<input id="transition-support" type="number" min="1" step="1" value="5"></label>
-              <label>Split axis<select id="transition-axis"><option value="z">Z · forward/back</option><option value="x">X · left/right</option></select></label>
-              <label><span id="transition-split-label">Split Z</span><input id="transition-split" type="number" step="0.1" placeholder="Auto" title="Coordinate dividing the two spatial halves; Auto estimates it from trial starts."></label>
-              <label>Selected path width<input id="transition-path-width" type="range" min="0.4" max="4" step="0.1" value="1.4"></label>
-              <label>Selected path opacity<input id="transition-path-opacity" type="range" min="0.05" max="1" step="0.05" value="0.42"></label>
-            </div></details>
-          </div>
-          <div class="plot-host" id="transition-plot" aria-label="Transition probability observer"></div>
-        </div>
-      </article>
+          </article>
+
+          <article class="lens-panel" id="transitions-section" data-view="transitions">
+            <div class="section-heading"><div><span class="section-kicker">Cell entry outcomes</span><h2>Transition observer</h2></div></div>
+            <div class="plot-card">
+              <div class="lens-toolbar">
+                <div class="quick-pills" data-sync-select="transition-outcome" role="group" aria-label="Transition outcome">
+                  <button type="button" data-value="crossed" class="active">Crossed opposite</button>
+                  <button type="button" data-value="ended">Ended opposite</button>
+                </div>
+                <div class="quick-pills" data-sync-select="transition-display" role="group" aria-label="Transition metric">
+                  <button type="button" data-value="fraction" class="active">Fraction (%)</button>
+                  <button type="button" data-value="count">Count (n)</button>
+                </div>
+                <details class="context-settings"><summary>Transition settings</summary><div class="context-settings-panel inline-controls transition-controls">
+                  <label>Outcome<select id="transition-outcome"><option value="crossed">Crossed opposite half</option><option value="ended">Ended opposite half</option></select></label>
+                  <label>Display<select id="transition-display"><option value="fraction">Fraction</option><option value="count">Count</option></select></label>
+                  <label>Minimum support<input id="transition-support" type="number" min="1" step="1" value="5"></label>
+                  <label>Split axis<select id="transition-axis"><option value="z">Z · forward/back</option><option value="x">X · left/right</option></select></label>
+                  <label><span id="transition-split-label">Split Z</span><input id="transition-split" type="number" step="0.1" placeholder="Auto" title="Coordinate dividing the two spatial halves; Auto estimates it from trial starts."></label>
+                  <label>Selected path width<input id="transition-path-width" type="range" min="0.4" max="4" step="0.1" value="1.4"></label>
+                  <label>Selected path opacity<input id="transition-path-opacity" type="range" min="0.05" max="1" step="0.05" value="0.42"></label>
+                </div></details>
+              </div>
+              <div class="plot-host" id="transition-plot" aria-label="Transition probability observer"></div>
+            </div>
+          </article>
         </div>
       </section>
 
@@ -569,15 +691,18 @@
               <button type="button" data-value="trial" class="active">Trial unit</button>
               <button type="button" data-value="animal">Animal unit</button>
             </div>
-            <div class="legend-note">Distance · displacement · speed · tortuosity<br><span class="distribution-note">p99 display limits · full-data statistics</span></div>
+            <div class="legend-note">Distance · displacement · speed · tortuosity<br><span class="distribution-note">p99 display limits · click any dot to inspect trial</span></div>
           </div>
         </div>
         <div class="plot-card"><div class="plot-host tall" id="metrics-plot" aria-label="Trial metric distributions"></div></div>
       </section>
 
       <section class="plot-section" id="statistics-section">
-        <div class="section-heading"><div><span class="section-kicker">Worker-side inference</span><h2>Statistics</h2></div><div class="legend-note">Kruskal–Wallis · Holm-adjusted pairwise tests · Rayleigh uniformity</div></div>
-        <div class="statistics-workspace" id="statistics-content"><div class="analysis-empty">Open this view after loading data to calculate inferential statistics without blocking the plots.</div></div>
+        <div class="section-heading"><div><span class="section-kicker">Worker-side inference &amp; tables</span><h2>Statistics &amp; summary tables</h2></div><div class="legend-note">Kruskal–Wallis · Holm-adjusted pairwise tests · Rayleigh uniformity</div></div>
+        <div class="statistics-workspace">
+          <div id="statistics-content"><div class="analysis-empty">Open this view after loading data to inspect inferential statistics.</div></div>
+          <div id="summary-table-host"></div>
+        </div>
       </section>
 
       <section class="plot-section" id="diagnostics-section">
@@ -592,7 +717,64 @@
       </section>
     </main>
   </div>
-  <button class="clean-exit" id="clean-exit" type="button">Return to full controls</button>
+
+  <button class="clean-exit" id="clean-exit" type="button">Return to full controls (Esc)</button>
+
+  <!-- Pinned Trial / Outlier Inspector Card -->
+  <aside class="pinned-inspector" id="pinned-inspector" hidden aria-label="Pinned trial inspector">
+    <div class="pinned-inspector-head">
+      <div>
+        <b id="pinned-inspector-title">Selected trial</b>
+        <small id="pinned-inspector-subtitle"></small>
+      </div>
+      <button class="icon-button" id="pinned-inspector-close" type="button" aria-label="Close trial inspector">×</button>
+    </div>
+    <div class="pinned-inspector-metrics" id="pinned-inspector-metrics"></div>
+    <div class="pinned-inspector-actions">
+      <button class="compact" id="pinned-solo-trial" type="button">Solo trial</button>
+      <button class="compact" id="pinned-play-trial" type="button">▶ Play trial</button>
+      <button class="compact" id="pinned-solo-animal" type="button">Solo animal</button>
+      <button class="compact" id="pinned-jump-paths" type="button">Jump to Paths</button>
+      <button class="compact quiet" id="pinned-exclude-trial" type="button">Exclude trial</button>
+    </div>
+  </aside>
+
+  <!-- Cmd+K Command Palette -->
+  <div class="modal-backdrop" id="cmdk-modal" hidden role="dialog" aria-modal="true" aria-label="Quick switcher and command palette">
+    <div class="cmdk-dialog">
+      <div class="cmdk-input-row">
+        <span aria-hidden="true">⌕</span>
+        <input id="cmdk-input" type="text" autocomplete="off" spellcheck="false" placeholder="Jump to workspace, layer, sibling folder, treatment, animal, or action…">
+        <kbd>Esc</kbd>
+      </div>
+      <div class="cmdk-list" id="cmdk-list" role="listbox"></div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Cheat-Sheet Modal (?) -->
+  <div class="modal-backdrop" id="shortcuts-modal" hidden role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+    <div class="shortcuts-dialog">
+      <header>
+        <h3>Keyboard shortcuts</h3>
+        <button class="icon-button" id="shortcuts-close" type="button" aria-label="Close shortcuts">×</button>
+      </header>
+      <div class="shortcuts-grid">
+        <div class="shortcut-row"><span>Command palette / jump</span><span><kbd>⌘K</kbd> or <kbd>/</kbd></span></div>
+        <div class="shortcut-row"><span>Toggle Controls sidebar</span><kbd>F</kbd></div>
+        <div class="shortcut-row"><span>Workspaces (Explore..Diagnostics)</span><span><kbd>1</kbd> – <kbd>7</kbd></span></div>
+        <div class="shortcut-row"><span>Spatial layers (Paths..Overview)</span><span><kbd>←</kbd> <kbd>→</kbd></span></div>
+        <div class="shortcut-row"><span>Play / pause trajectories</span><kbd>Space</kbd></div>
+        <div class="shortcut-row"><span>Previous / next segment</span><span><kbd>[</kbd> <kbd>]</kbd></span></div>
+        <div class="shortcut-row"><span>Previous / next sibling folder</span><span><kbd>⇧[</kbd> <kbd>⇧]</kbd></span></div>
+        <div class="shortcut-row"><span>Reset spatial pan &amp; zoom</span><kbd>R</kbd></div>
+        <div class="shortcut-row"><span>Clean presentation view</span><kbd>C</kbd></div>
+        <div class="shortcut-row"><span>Curtain ring observer</span><kbd>O</kbd></div>
+        <div class="shortcut-row"><span>Toggle mirror pair pooling</span><kbd>M</kbd></div>
+        <div class="shortcut-row"><span>Close modal / exit solo or clean</span><kbd>Esc</kbd></div>
+      </div>
+    </div>
+  </div>
+
   <div class="status-toast" id="status-toast" role="status" aria-live="polite" hidden>
     <span class="status-light" aria-hidden="true"></span>
     <div class="status-toast-copy">
@@ -602,13 +784,15 @@
     <progress id="toast-progress" max="100" value="0" hidden aria-label="Loading progress"></progress>
     <button class="toast-dismiss" id="toast-dismiss" type="button" aria-label="Dismiss notification" hidden>×</button>
   </div>
+
   <div class="drop-overlay" id="drop-overlay" hidden>
     <div class="drop-panel">
       <span class="drop-icon" aria-hidden="true">↓</span>
       <b>Drop any folder or CSV files anywhere</b>
-      <small>Works from any drive or folder — nested CSVs and config JSONs load automatically.</small>
+      <small>Resolves mounted drives directly in place — nested CSVs and config JSONs load automatically.</small>
     </div>
   </div>
+
   <script src="/static/vendor/echarts.min.js"></script>
   <script type="module" src="/static/app.js"></script>
 </body>
