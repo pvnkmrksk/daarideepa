@@ -2,6 +2,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const {execFileSync} = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -134,6 +135,64 @@ test("facades export full public contract and drop dead pre-ECharts renderers", 
   ]) {
     assert.ok(charts[sym] !== undefined, `Missing chart export: ${sym}`);
   }
+
+  // Real V8 ES Module static-link + evaluate check across all spatial & chart modules
+  const esmLinkScript = `
+    import fs from "node:fs";
+    import path from "node:path";
+    import vm from "node:vm";
+    const staticDir = process.argv[1];
+    const ctx = vm.createContext({
+      Intl,
+      CustomEvent: globalThis.CustomEvent,
+      ResizeObserver: class { observe() {} disconnect() {} },
+      IntersectionObserver: class { observe() {} disconnect() {} },
+      requestAnimationFrame: fn => setTimeout(fn, 0),
+    });
+    const cache = new Map();
+    function getModule(relPath) {
+      const clean = relPath.replace(/^\\/static\\//, "");
+      if (cache.has(clean)) return cache.get(clean);
+      const src = fs.readFileSync(path.join(staticDir, clean), "utf8");
+      const mod = new vm.SourceTextModule(src, {context: ctx, identifier: clean});
+      cache.set(clean, mod);
+      return mod;
+    }
+    async function linkAndEval(entry) {
+      const mod = getModule(entry);
+      await mod.link(spec => {
+        if (spec.startsWith("/static/")) return getModule(spec.slice("/static/".length));
+        return getModule(path.posix.normalize(path.posix.join(path.posix.dirname(mod.identifier), spec)));
+      });
+      // Link recursive dependencies via top-level entry
+      await mod.evaluate();
+      return mod.namespace;
+    }
+    function linker(spec, referencingModule) {
+      if (spec.startsWith("/static/")) return getModule(spec.slice("/static/".length));
+      return getModule(path.posix.normalize(path.posix.join(path.posix.dirname(referencingModule.identifier), spec)));
+    }
+    const entries = [
+      "renderers.js",
+      "echarts_renderers.js",
+      ...fs.readdirSync(path.join(staticDir, "spatial")).filter(f => f.endsWith(".js")).map(f => "spatial/" + f),
+      ...fs.readdirSync(path.join(staticDir, "charts")).filter(f => f.endsWith(".js")).map(f => "charts/" + f),
+    ];
+    for (const entry of entries) {
+      const m = getModule(entry);
+      if (m.status === "unlinked") {
+        await m.link(linker);
+        await m.evaluate();
+      }
+    }
+    console.log("LINKED_OK:" + cache.size);
+  `;
+  const linkOut = execFileSync(
+    process.execPath,
+    ["--experimental-vm-modules", "--no-warnings", "--input-type=module", "-e", esmLinkScript, STATIC_DIR],
+    {encoding: "utf8"},
+  ).trim();
+  assert.match(linkOut, /^LINKED_OK:1[3-9]/, `Expected >=13 ESM modules linked cleanly, got ${linkOut}`);
 });
 
 // 2. P0 ROI Panel × Side fix (both flat v1 and nested #10 schemas + single-panel fallback)
@@ -171,12 +230,17 @@ test("EChartsRoiRenderer separates Panel x Side instead of pooling opposing trea
     ],
   };
 
-  const chartFlat = makeChartProto(EChartsRoiRenderer, flatData);
+  const chartFlat = makeChartProto(EChartsRoiRenderer, flatData, 820, 620);
   const optFlat = chartFlat.option();
   assert.deepEqual(
     Array.from(optFlat.xAxis[0].data),
     ["Amber choice · L", "Amber choice · R", "Blue choice · L", "Blue choice · R"],
+    "Amber choice / Blue choice must stay unclipped even on narrow 820px workspace",
   );
+  assert.equal(optFlat.yAxis[3].min, -180, "Heading error Y axis must clamp min to -180°");
+  assert.equal(optFlat.yAxis[3].max, 180, "Heading error Y axis must clamp max to +180° (never ±200°)");
+  assert.ok(Number.isFinite(optFlat.legend.width) && optFlat.legend.width <= 820 - 16 - 148,
+    "ROI scrollable legend must set explicit pixel width clear of toolbox");
   const fracBox = optFlat.series.find(s => s.type === "boxplot" && s.yAxisIndex === 0);
   const medians = Array.from(fracBox.data, d => d.value[2]);
   assert.deepEqual(medians, [0.75, 0.25, 0.25, 0.75], "Opposing treatment preferences must NOT cancel to 0.50");
@@ -399,10 +463,31 @@ test("EChartsMetricsRenderer truncates long labels, suppresses clipped max tick,
   const opt = chart.option();
 
   assert.equal(opt.xAxis[0].axisLabel.rotate, 22, "5-panel metrics should rotate X labels");
-  const formatted0 = opt.xAxis[0].axisLabel.formatter(longNames[0], 0);
-  const firstLine = formatted0.split("\n")[0];
-  assert.ok(firstLine.length <= 23 && firstLine.endsWith("…"), `Expected truncated label, got ${firstLine}`);
+  assert.ok(Number.isFinite(opt.legend.width) && opt.legend.width <= 1100 - 16 - 148,
+    "Metrics scrollable legend must set explicit pixel width clear of toolbox");
+  const formattedFirst4 = [0, 1, 2, 3].map(i => opt.xAxis[0].axisLabel.formatter(longNames[i], i).split("\n")[0]);
+  for (const line of formattedFirst4) {
+    assert.ok(line.length <= 26 && line.includes("…"), `Expected middle-ellipsis truncated label, got ${line}`);
+  }
+  assert.equal(new Set(formattedFirst4).size, 4, `Middle-ellipsis labels must keep distinguishing suffixes: ${JSON.stringify(formattedFirst4)}`);
   assert.equal(opt.xAxis[0].data[0], longNames[0], "Raw full panel name must remain in xAxis.data for tooltips");
+
+  // Shared-prefix MATREX StripeFixationConfig family preserves +/-30 and white/black
+  const stripeNames = [
+    "StripeFixationConfig · white · cylinder · up · 30",
+    "StripeFixationConfig · white · cylinder · up · -30",
+    "StripeFixationConfig · black · cylinder · up · 30",
+    "StripeFixationConfig · black · cylinder · up · -30",
+  ];
+  const stripeOpt = makeChartProto(EChartsMetricsRenderer, {
+    ...data,
+    panelCount: 4,
+    panelNames: stripeNames,
+  }, 1100, 720).option();
+  const stripeFormatted = stripeNames.map((n, i) => stripeOpt.xAxis[0].axisLabel.formatter(n, i).split("\n")[0]);
+  assert.equal(new Set(stripeFormatted).size, 4, `StripeFixationConfig labels must never collapse identically: ${JSON.stringify(stripeFormatted)}`);
+  assert.ok(stripeFormatted[0].endsWith("30") && stripeFormatted[1].endsWith("-30"),
+    `Expected +/-30 tails preserved, got ${JSON.stringify(stripeFormatted)}`);
 
   const formattedEmpty = opt.xAxis[0].axisLabel.formatter(longNames[4], 4);
   assert.ok(!/\n[A-Z]/.test(formattedEmpty), `Empty n=0 panel must not get compact letter: ${formattedEmpty}`);
@@ -459,6 +544,13 @@ test("EChartsPolarRenderer centers sectors on 0 deg, formats R to 2 decimals, an
   data.mode = "vectors";
   const vecWide = chartWide.option();
   assert.ok(vecWide.legend.right >= 136, "Wide polar legend must reserve >=136px right clearance for toolbox");
+  assert.ok(Number.isFinite(vecWide.legend.width) && vecWide.legend.width <= 1200 - 14 - 140,
+    "Polar scrollable legend must set explicit pixel width so ECharts never resets right:null");
+  const overview931 = makeChartProto(EChartsPolarRenderer, data, 931, 460);
+  overview931.radialMax = 1;
+  const vecOverview = overview931.option();
+  assert.equal(vecOverview.legend.width, 931 - 14 - 140,
+    "Overview 2x2 Polar pane (931px) must cap legend width strictly left of toolbox");
   assert.match(vecWide.title[0].subtext, /R=0\.95/);
   const nearOneOpt = makeChartProto(EChartsPolarRenderer, {
     ...data,
@@ -483,6 +575,22 @@ test("EChartsPolarRenderer centers sectors on 0 deg, formats R to 2 decimals, an
   chartCompact.radialMax = 1;
   const vecCompact = chartCompact.option();
   assert.equal(vecCompact.legend.bottom, 4, "Compact Overview polar pane must dock legend at bottom");
+
+  // Heading density honors worker angleCenters / zeroCentered without +5° shift
+  const {EChartsHeadingRenderer} = requireStatic("echarts_renderers.js");
+  const headingDensity = makeChartProto(EChartsHeadingRenderer, {
+    mode: "density",
+    panelCount: 1,
+    panelNames: ["All"],
+    maxTime: 10,
+    nTime: 2,
+    timeBin: 5,
+    sectors: 36,
+    angleCenters: Float32Array.from({length: 36}, (_, i) => -180 + i * 10),
+    density: new Float32Array(72),
+  }, 960, 540).option();
+  assert.equal(headingDensity.yAxis[0].data[0], -180);
+  assert.equal(headingDensity.yAxis[0].data[18], 0, "0°-centered sector 18 must sit at 0°, not +5°");
 });
 
 // 8. Click-to-inspect segment bridge & Vector SVG export helpers

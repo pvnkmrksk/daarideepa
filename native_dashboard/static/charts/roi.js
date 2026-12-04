@@ -3,8 +3,8 @@ import {
 } from "../spatial/palette_units.js";
 import {
   EChartRenderer, INK, MUTED, SUBTLE, TEAL, animalColor, axisBase, boxStats,
-  densityProfile, deterministicJitter, distributionRange, rangeNote,
-  selectedMap, tooltipBase, truncateLabel, verticalSliderZoom, visibilityKey,
+  compactPanelLabels, densityProfile, deterministicJitter, distributionRange,
+  rangeNote, selectedMap, tooltipBase, truncateLabel, verticalSliderZoom, visibilityKey,
 } from "./base.js";
 
 function normalizeRoiPayload(data) {
@@ -241,14 +241,19 @@ export class EChartsRoiRenderer extends EChartRenderer {
     const gridWidth = Math.max(100, cellW - 102);
     const perCatPx = gridWidth / Math.max(2, catCount);
     const maxPanelChars = rotateLabels
-      ? 16
-      : Math.max(8, Math.min(18, Math.floor((perCatPx - 24) / 6.5)));
+      ? 20
+      : (catCount <= 4
+        ? Math.max(16, Math.min(26, Math.floor((perCatPx - 18) / 5.0)))
+        : Math.max(10, Math.min(20, Math.floor((perCatPx - 20) / 5.5))));
+    const shortPanels = compactPanelLabels(
+      Array.from({length: panelCount}, (_, p) => panelNames[p] || `Panel ${p + 1}`),
+      maxPanelChars,
+    );
 
     const categories = multiPanel
       ? Array.from({length: catCount}, (_, catIdx) => {
         const p = Math.floor(catIdx / 2);
-        const shortName = truncateLabel(panelNames[p] || `Panel ${p + 1}`, maxPanelChars);
-        return `${shortName} · ${catIdx % 2 ? "R" : "L"}`;
+        return `${shortPanels[p]} · ${catIdx % 2 ? "R" : "L"}`;
       })
       : ["Left", "Right"];
 
@@ -294,7 +299,11 @@ export class EChartsRoiRenderer extends EChartRenderer {
       yAxis.push({
         gridIndex: index, type: "value", scale: true, ...baseY,
         ...(index === 0 ? {axisLabel: {...baseY.axisLabel, formatter: value => `${formatNumber(value * 100, 0)}%`}} : {}),
-        ...(index === 3 ? {axisLabel: {...baseY.axisLabel, formatter: value => `${formatNumber(value, 0)}°`}} : {}),
+        ...(index === 3 ? {
+          min: -180, max: 180,
+          ...(zoomState[3] ? {} : {interval: 90}),
+          axisLabel: {...baseY.axisLabel, formatter: value => `${formatNumber(value, 0)}°`},
+        } : {}),
       });
       titles.push({
         text: titlesText[index],
@@ -496,12 +505,16 @@ export class EChartsRoiRenderer extends EChartRenderer {
 
     const legend = compact
       ? {
-        type: "scroll", left: 12, right: 12, bottom: 4, height: 22,
+        type: "scroll", left: 12, right: 12,
+        width: Math.max(120, width - 24),
+        bottom: 4, height: 22,
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: 10, color: MUTED}, itemWidth: 12, itemHeight: 7, itemGap: 10,
       }
       : {
-        type: "scroll", left: 16, right: 148, top: 8, height: 24,
+        type: "scroll", left: 16, right: 148,
+        width: Math.max(120, width - 16 - 148),
+        top: 8, height: 24,
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: 10.5, color: MUTED}, itemWidth: 14, itemHeight: 8, itemGap: 12,
       };

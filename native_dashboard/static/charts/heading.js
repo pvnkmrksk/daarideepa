@@ -3,8 +3,8 @@ import {
   desaturateNonFlying, escapeHtml, formatNumber,
 } from "../spatial/palette_units.js";
 import {
-  EChartRenderer, INK, MUTED, TEAL, animalColor, axisBase, paletteColor,
-  selectedMap, tooltipBase, truncateLabel,
+  EChartRenderer, INK, MUTED, TEAL, animalColor, axisBase, compactPanelLabels,
+  paletteColor, selectedMap, tooltipBase,
 } from "./base.js";
 
 export class EChartsHeadingRenderer extends EChartRenderer {
@@ -18,7 +18,11 @@ export class EChartsHeadingRenderer extends EChartRenderer {
     const bottom = compact ? 68 : 46;
     const cellW = width / cols, cellH = (height - top - bottom) / rows;
     const grid = [], xAxis = [], yAxis = [], titles = [];
-    const maxTitleChars = Math.max(16, Math.floor((cellW - 76) / 7));
+    const maxTitleChars = Math.max(16, Math.floor((cellW - 76) / 6.2));
+    const shortTitles = compactPanelLabels(
+      Array.from({length: count}, (_, p) => data.panelNames?.[p] || "All data"),
+      maxTitleChars,
+    );
 
     for (let panel = 0; panel < count; panel += 1) {
       const col = panel % cols, row = Math.floor(panel / cols);
@@ -41,7 +45,7 @@ export class EChartsHeadingRenderer extends EChartRenderer {
         axisLabel: {...axisBase().axisLabel, formatter: value => `${value}°`},
       });
       titles.push({
-        text: truncateLabel(data.panelNames?.[panel] || "All data", maxTitleChars),
+        text: shortTitles[panel],
         left: col * cellW + 56, top: top + row * cellH + 4,
         textStyle: {fontSize: 12.5, fontWeight: 680, color: INK},
       });
@@ -65,10 +69,12 @@ export class EChartsHeadingRenderer extends EChartRenderer {
 
     if (data.mode === "density") {
       const timeLabels = Array.from({length: data.nTime}, (_, tx) => Math.min(data.maxTime, (tx + .5) * data.timeBin));
-      const angleLabels = Array.from(
-        {length: data.sectors},
-        (_, ay) => -180 + (data.zeroCentered ? ay : ay + .5) * 360 / data.sectors,
-      );
+      const angleLabels = data.angleCenters?.length === data.sectors
+        ? Array.from(data.angleCenters, Number)
+        : Array.from(
+          {length: data.sectors},
+          (_, ay) => -180 + (data.zeroCentered ? ay : ay + .5) * 360 / data.sectors,
+        );
       const timeLabelEvery = Math.max(1, Math.ceil(data.nTime / 5));
       const angleLabelEvery = Math.max(1, Math.round(data.sectors / 4));
       for (let panel = 0; panel < count; panel += 1) {
@@ -172,12 +178,16 @@ export class EChartsHeadingRenderer extends EChartRenderer {
     }
     const legend = compact
       ? {
-        type: "scroll", left: 12, right: 12, bottom: 4, height: 22,
+        type: "scroll", left: 12, right: 12,
+        width: Math.max(120, width - 24),
+        bottom: 4, height: 22,
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: 10, color: MUTED}, itemWidth: 14, itemHeight: 7, itemGap: 10,
       }
       : {
-        type: "scroll", left: 16, right: 148, top: 8, height: 24,
+        type: "scroll", left: 16, right: 148,
+        width: Math.max(120, width - 16 - 148),
+        top: 8, height: 24,
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: 10.5, color: MUTED}, itemWidth: 16, itemHeight: 7, itemGap: 12,
       };

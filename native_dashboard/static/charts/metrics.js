@@ -3,8 +3,8 @@ import {
 } from "../spatial/palette_units.js";
 import {
   EChartRenderer, INK, MUTED, SUBTLE, TEAL, animalColor, axisBase, boxStats,
-  densityProfile, deterministicJitter, distributionRange, rangeNote,
-  selectedMap, tooltipBase, truncateLabel, verticalSliderZoom, visibilityKey,
+  compactPanelLabels, densityProfile, deterministicJitter, distributionRange,
+  rangeNote, selectedMap, tooltipBase, verticalSliderZoom, visibilityKey,
 } from "./base.js";
 
 function metricScaleFor(key) {
@@ -110,8 +110,9 @@ export class EChartsMetricsRenderer extends EChartRenderer {
       const letters = compactLetters(data.panelCount, metricStatistics?.pairwise || [], activeMask);
       const perCatPx = gridRect.width / Math.max(1, data.panelCount);
       const maxLabelChars = rotateLabels
-        ? 22
-        : Math.max(12, Math.min(26, Math.floor(perCatPx / 6.8)));
+        ? 26
+        : Math.max(14, Math.min(28, Math.floor(perCatPx / 5.6)));
+      const shortLabels = compactPanelLabels(data.panelNames || [], maxLabelChars);
 
       xAxis.push({
         gridIndex: metricIndex, type: "category", data: data.panelNames, ...axisBase(),
@@ -121,7 +122,7 @@ export class EChartsMetricsRenderer extends EChartRenderer {
           margin: 8,
           hideOverlap: true,
           formatter: (value, index) => {
-            const shortName = truncateLabel(value, maxLabelChars);
+            const shortName = shortLabels[index] ?? String(value ?? "");
             const count = stats[index]?.n;
             const letter = metricStatistics && letters[index] ? letters[index] : "";
             const meta = [letter, Number.isFinite(count) ? `n=${count}` : ""].filter(Boolean).join(" · ");
@@ -276,14 +277,18 @@ export class EChartsMetricsRenderer extends EChartRenderer {
 
     const legend = compact
       ? {
-        type: "scroll", orient: "horizontal", left: 12, right: 12, bottom: 4, height: 22,
+        type: "scroll", orient: "horizontal", left: 12, right: 12,
+        width: Math.max(120, width - 24),
+        bottom: 4, height: 22,
         pageButtonPosition: "end", pageIconSize: 10, pageTextStyle: {fontSize: 10, color: MUTED},
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: 10, color: MUTED}, itemWidth: 10, itemHeight: 10, itemGap: 10,
         tooltip: {show: true},
       }
       : {
-        type: "scroll", orient: "horizontal", left: 16, right: 148, top: 8, height: 26,
+        type: "scroll", orient: "horizontal", left: 16, right: 148,
+        width: Math.max(120, width - 16 - 148),
+        top: 8, height: 26,
         pageButtonPosition: "end", pageIconSize: 10, pageTextStyle: {fontSize: 10, color: MUTED},
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: 10.5, color: MUTED}, itemWidth: 11, itemHeight: 11, itemGap: 12,

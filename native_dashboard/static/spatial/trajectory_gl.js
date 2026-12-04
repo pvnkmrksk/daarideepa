@@ -1,13 +1,13 @@
 import {
   NATIVE_PALETTE, NEUTRAL_INDEX, NON_FLYING_COLOR_BIT, NON_FLYING_OPACITY,
   NON_FLYING_SATURATION, PALETTE_FLOATS, circleEntryFraction, equalScaleView,
-  formatNumber, panelHasBilateralTargets, panelLayout, panelPane, squareBounds,
+  formatNumber, panelLayout, panelPane, squareBounds,
 } from "./palette_units.js";
 import {
   SpatialBase, drawCurrentPoses, drawMarginalProfiles, drawMirrorGuide,
   drawPanelChrome, drawPanelRings, drawPanelRois, drawPanelWindows,
-   drawSequentialColorbar, installResize, installSpatialInteraction,
-  setupCanvas, smoothDensity,
+  drawSequentialColorbar, installResize, installSpatialInteraction,
+  panelHasBilateralTargets, setupCanvas, smoothDensity,
 } from "./chrome_interaction.js";
 
 function shader(gl, type, source) {

@@ -5,7 +5,7 @@ import {
 } from "../spatial/palette_units.js";
 import {
   AXIS_LINE, CORAL, EChartRenderer, GRID, INK, MUTED, SUBTLE,
-  animalColor, paletteColor, selectedMap, tooltipBase, truncateLabel,
+  animalColor, compactPanelLabels, paletteColor, selectedMap, tooltipBase,
 } from "./base.js";
 
 function zeroCenteredSectorIndex(angleDeg, bins) {
@@ -126,6 +126,11 @@ export class EChartsPolarRenderer extends EChartRenderer {
     const densityZoom = Number.isFinite(this.densityRadialZoom) ? this.densityRadialZoom : 1;
     const rStep = radialMax / 4;
     const rDigits = rStep >= 0.2 ? 2 : 3;
+    const maxTitleChars = Math.max(16, Math.floor((cellW - 24) / 6.2));
+    const shortTitles = compactPanelLabels(
+      Array.from({length: count}, (_, p) => data.panelNames?.[p] || "All data"),
+      maxTitleChars,
+    );
 
     for (let panel = 0; panel < count; panel += 1) {
       const col = panel % cols, row = Math.floor(panel / cols);
@@ -165,8 +170,7 @@ export class EChartsPolarRenderer extends EChartRenderer {
         if (Number.isFinite(st.meanAngle)) subParts.push(`mean ${formatNumber(st.meanAngle, 1)}° (R=${formatResultant(st.meanR, 2)})`);
         if (Number.isFinite(st.medianAngle)) subParts.push(`med ${formatNumber(st.medianAngle, 1)}°`);
       }
-      const maxTitleChars = Math.max(14, Math.floor((cellW - 24) / 6.8));
-      const panelTitle = truncateLabel(data.panelNames?.[panel] || "All data", maxTitleChars);
+      const panelTitle = shortTitles[panel];
       titles.push({
         text: `${panelTitle}${annotation}`,
         subtext: subParts.join(" · "),
@@ -446,17 +450,23 @@ export class EChartsPolarRenderer extends EChartRenderer {
       : (compact ? `R = 1.0 · black = mean · ◆ = median` : `Outer ring R = 1.00 · wheel to zoom radius · black = mean · coral ◆ = median`);
 
     // Dock scrollable legend at the bottom in narrow/Overview panes so pagination
-    // never collides with top-right toolbox icons; otherwise reserve 140px on right.
+    // never collides with top-right toolbox icons; otherwise pass explicit pixel width
+    // so ECharts ScrollableLegendModel never resets right:null over the toolbox.
+    const rightClear = scale ? 156 : 140;
     const legendConfig = compact
       ? {
-        type: "scroll", left: 10, right: scale ? 74 : 10, bottom: 4, height: 22,
+        type: "scroll", left: 10, right: scale ? 74 : 10,
+        width: Math.max(120, rawHostW - 10 - (scale ? 74 : 10)),
+        bottom: 4, height: 22,
         pageButtonItemGap: 4, pageIconSize: 10,
         data: legendData,
         selected: {...selectedMap(data, this.animalVisibility), "Population mean": true, "Circular median": true},
         textStyle: {fontSize: 10, color: MUTED}, itemWidth: 9, itemHeight: 9, itemGap: 10,
       }
       : {
-        type: "scroll", left: 14, right: scale ? 152 : 140, top: 8, height: 24,
+        type: "scroll", left: 14, right: rightClear,
+        width: Math.max(120, rawHostW - 14 - rightClear),
+        top: 8, height: 24,
         pageButtonPosition: "end", pageIconSize: 10,
         data: legendData,
         selected: {...selectedMap(data, this.animalVisibility), "Population mean": true, "Circular median": true},
