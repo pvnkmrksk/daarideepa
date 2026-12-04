@@ -26,21 +26,67 @@ function circleEntryFraction(x0, z0, x1, z1, targetX, targetZ, radius) {
   return null;
 }
 
-function circleChordSpan(x0, z0, x1, z1, targetX, targetZ, radius) {
+const roiChordOut = new Float64Array(2);
+let roiSpanScratchL = new Float64Array(16);
+let roiSpanScratchR = new Float64Array(16);
+
+function writeCircleChordSpan(x0, z0, x1, z1, targetX, targetZ, radius, out) {
   const rx = x0 - targetX, rz = z0 - targetZ;
   const r2 = radius * radius;
   const dx = x1 - x0, dz = z1 - z0;
   const a = dx * dx + dz * dz;
-  if (!(a > 0)) return rx * rx + rz * rz <= r2 ? [0, 1] : null;
+  if (!(a > 0)) {
+    if (rx * rx + rz * rz <= r2) { out[0] = 0; out[1] = 1; return true; }
+    return false;
+  }
   const b = 2 * (rx * dx + rz * dz);
   const c = rx * rx + rz * rz - r2;
   const disc = b * b - 4 * a * c;
-  if (disc < 0) return null;
+  if (disc < 0) return false;
   const root = Math.sqrt(disc);
   const inv2a = 1 / (2 * a);
   const lo = Math.max(0, (-b - root) * inv2a);
   const hi = Math.min(1, (-b + root) * inv2a);
-  return hi >= lo ? [lo, hi] : null;
+  if (hi >= lo) { out[0] = lo; out[1] = hi; return true; }
+  return false;
+}
+
+function unionIntervalSpan(spans, count) {
+  if (count <= 0) return 0;
+  if (count === 1) return Math.max(0, spans[1] - spans[0]);
+  if (count === 2) {
+    const a0 = spans[0], a1 = spans[1], b0 = spans[2], b1 = spans[3];
+    if (b0 <= a1 && a0 <= b1) return Math.max(0, Math.max(a1, b1) - Math.min(a0, b0));
+    return Math.max(0, a1 - a0) + Math.max(0, b1 - b0);
+  }
+  for (let i = 1; i < count; i += 1) {
+    const lo = spans[i * 2], hi = spans[i * 2 + 1];
+    let j = i - 1;
+    while (j >= 0 && spans[j * 2] > lo) {
+      spans[(j + 1) * 2] = spans[j * 2];
+      spans[(j + 1) * 2 + 1] = spans[j * 2 + 1];
+      j -= 1;
+    }
+    spans[(j + 1) * 2] = lo;
+    spans[(j + 1) * 2 + 1] = hi;
+  }
+  let total = 0, curLo = spans[0], curHi = spans[1];
+  for (let i = 1; i < count; i += 1) {
+    const lo = spans[i * 2], hi = spans[i * 2 + 1];
+    if (lo <= curHi) {
+      if (hi > curHi) curHi = hi;
+    } else {
+      total += Math.max(0, curHi - curLo);
+      curLo = lo;
+      curHi = hi;
+    }
+  }
+  return total + Math.max(0, curHi - curLo);
+}
+
+function circleChordSpan(x0, z0, x1, z1, targetX, targetZ, radius) {
+  return writeCircleChordSpan(x0, z0, x1, z1, targetX, targetZ, radius, roiChordOut)
+    ? [roiChordOut[0], roiChordOut[1]] : null;
 }
 
 function linkHitsRing(x0, z0, x1, z1, ring) {
@@ -64,8 +110,8 @@ function retainedTimeMaximum(seg, rowKeep) {
 // closed loop returning to start with an intermediate jump break yields 0 net
 // displacement while coordinate teleports across breaks are still discounted.
 function retainedDisplacement(seg, rowKeep, breakBefore) {
-  const coordX = arenaX || activeX;
-  const coordZ = arenaZ || activeZ;
+  const coordX = activeCoordinateSpace === "sensor" ? activeX : (arenaX || activeX);
+  const coordZ = activeCoordinateSpace === "sensor" ? activeZ : (arenaZ || activeZ);
   let first = -1, last = -1, sumDx = 0, sumDz = 0, foundRun = false;
   const end = ends[seg];
   for (let row = starts[seg]; row <= end; row += 1) {
@@ -187,12 +233,17 @@ function buildAnalysis(state) {
 
   const r = state.ranges || {};
   const segmentResultant = state.angleSource === "movement"
-    ? data.segmentMovementR : data.segmentOrientationR;
+    ? (activeSegmentMovementR || data.segmentMovementR) : data.segmentOrientationR;
+  // An untouched [0, 1] resultant range spans the full [0, 1] domain and must NOT
+  // purge 1-row or stationary/open-loop NaN-resultant segments (matching grouping.py).
+  const activeResultantRange = Array.isArray(r.resultant) && r.resultant.length >= 2
+    && (Number(r.resultant[0]) > 0 || Number(r.resultant[1]) < 1)
+    ? r.resultant : null;
   const segmentRanges = [
     ["Trial number", r.trial, data.segmentTrial],
     ["Step / segment", r.step, data.segmentStep],
     ["Replicate order", r.replicate, data.segmentReplicate],
-    [`${state.angleSource === "movement" ? "Movement" : "Body"} resultant R`, r.resultant, segmentResultant],
+    [`${state.angleSource === "movement" ? "Movement" : "Body"} resultant R`, activeResultantRange, segmentResultant],
     ["Peak smoothed velocity", r.peak, data.segmentPeakSpeed],
     ["Net displacement", r.displacement, data.segmentDisplacement],
     ["Distance walked", r.distance, data.segmentDistance],
@@ -428,8 +479,13 @@ function buildAnalysis(state) {
       rows: 0, entered: false,
       hasTargets: hasLeftRightTargets,
     };
-    let wasInside = false, enteredAt = -1, exitAt = -1, prevRow = -1;
+    let wasInside = false, wasInsideLeft = false, wasInsideRight = false;
+    let enteredAt = -1, exitAt = -1, prevRow = -1;
     const end = ends[seg], fallbackDt = medianDt;
+    if (roiSpanScratchL.length < nTargets * 2) {
+      roiSpanScratchL = new Float64Array(nTargets * 2);
+      roiSpanScratchR = new Float64Array(nTargets * 2);
+    }
 
     for (let row = starts[seg]; row < end; row += 1) {
       if (breakBefore && breakBefore[row]) prevRow = -1;
@@ -439,10 +495,11 @@ function buildAnalysis(state) {
       const x = rxCol[row], z = rzCol[row], tNow = timeCol[row];
 
       let insideAny = false, insideLeft = false, insideRight = false;
-      let grazedAny = false, grazeLeftFrac = 0, grazeRightFrac = 0;
+      let chordHitAny = false, leftSpanCount = 0, rightSpanCount = 0;
       let earliestLeft = Infinity, earliestRight = Infinity;
 
       const hasPrev = prevRow >= 0;
+      const hasNext = (row + 1 < end) && !(breakBefore && breakBefore[row + 1]) && Boolean(rowKeep[row + 1]);
       const xPrev = hasPrev ? rxCol[prevRow] : 0;
       const zPrev = hasPrev ? rzCol[prevRow] : 0;
       const tPrev = hasPrev ? timeCol[prevRow] : 0;
@@ -456,71 +513,69 @@ function buildAnalysis(state) {
         const d2 = ux * ux + uz * uz;
         if (d2 <= roiReach2) {
           insideAny = true;
-          let entryTime = tNow;
-          if (hasPrev) {
-            const rx = xPrev - tx, rz = zPrev - tz;
-            if (rx * rx + rz * rz > roiReach2 && linkLen2 > 0) {
-              const frac = circleEntryFraction(xPrev, zPrev, x, z, tx, tz, roiReach);
-              if (frac != null) entryTime = tPrev + frac * linkDt;
-            }
-          }
           if (sideCode === 1) {
             insideLeft = true;
-            if (entryTime < earliestLeft) earliestLeft = entryTime;
+            if (!hasPrev && tNow < earliestLeft) earliestLeft = tNow;
           } else if (sideCode === 2) {
             insideRight = true;
-            if (entryTime < earliestRight) earliestRight = entryTime;
+            if (!hasPrev && tNow < earliestRight) earliestRight = tNow;
           }
-        } else if (linkLen2 > 0) {
+        }
+        if (hasPrev) {
           const rx = xPrev - tx, rz = zPrev - tz;
-          // Fast dot-product reject: closest point on segment can only lie strictly inside
-          // (0, 1) if 0 < -dot(r, d) < |d|^2 (eliminates >99.9% of steps in 2 multiplies!).
-          const proj = -(rx * dxLink + rz * dzLink);
-          if (proj > 0 && proj < linkLen2 && rx * rx + rz * rz > roiReach2) {
-            const perp2 = (rx * rx + rz * rz) - (proj * proj) / linkLen2;
-            if (perp2 <= roiReach2) {
-              const span = circleChordSpan(xPrev, zPrev, x, z, tx, tz, roiReach);
-              if (span && span[1] > span[0]) {
-                grazedAny = true;
-                const entryTime = tPrev + span[0] * linkDt;
-                const chordFrac = span[1] - span[0];
-                if (sideCode === 1) {
-                  if (entryTime < earliestLeft) earliestLeft = entryTime;
-                  if (chordFrac > grazeLeftFrac) grazeLeftFrac = chordFrac;
-                } else if (sideCode === 2) {
-                  if (entryTime < earliestRight) earliestRight = entryTime;
-                  if (chordFrac > grazeRightFrac) grazeRightFrac = chordFrac;
-                }
-              }
+          const d2Prev = rx * rx + rz * rz;
+          let mayIntersect = d2 <= roiReach2 || d2Prev <= roiReach2;
+          if (!mayIntersect && linkLen2 > 0) {
+            const proj = -(rx * dxLink + rz * dzLink);
+            if (proj > 0 && proj < linkLen2 && d2Prev - (proj * proj) / linkLen2 <= roiReach2) {
+              mayIntersect = true;
+            }
+          }
+          if (mayIntersect && writeCircleChordSpan(xPrev, zPrev, x, z, tx, tz, roiReach, roiChordOut)) {
+            const lo = roiChordOut[0], hi = roiChordOut[1];
+            chordHitAny = true;
+            const entryTime = d2Prev <= roiReach2 ? tPrev : tPrev + lo * linkDt;
+            if (sideCode === 1) {
+              if (d2Prev > roiReach2 && entryTime < earliestLeft) earliestLeft = entryTime;
+              roiSpanScratchL[leftSpanCount * 2] = lo;
+              roiSpanScratchL[leftSpanCount * 2 + 1] = hi;
+              leftSpanCount += 1;
+            } else if (sideCode === 2) {
+              if (d2Prev > roiReach2 && entryTime < earliestRight) earliestRight = entryTime;
+              roiSpanScratchR[rightSpanCount * 2] = lo;
+              roiSpanScratchR[rightSpanCount * 2 + 1] = hi;
+              rightSpanCount += 1;
             }
           }
         }
       }
 
-      if (insideLeft) {
-        stats.leftRows += 1;
-        stats.leftSeconds += dt;
-        if (earliestLeft < stats.firstLeft) { stats.firstLeft = earliestLeft; stats.firstLeftRow = row; }
-      } else if (grazeLeftFrac > 0) {
-        stats.leftRows += 1;
-        stats.leftSeconds += grazeLeftFrac * (linkDt > 0 ? linkDt : dt);
-        if (earliestLeft < stats.firstLeft) { stats.firstLeft = earliestLeft; stats.firstLeftRow = row; }
+      if (hasPrev) {
+        const effLinkDt = linkDt > 0 ? linkDt : (!hasRowDt ? fallbackDt : 0);
+        if (leftSpanCount > 0) {
+          stats.leftSeconds += unionIntervalSpan(roiSpanScratchL, leftSpanCount) * effLinkDt;
+        }
+        if (rightSpanCount > 0) {
+          stats.rightSeconds += unionIntervalSpan(roiSpanScratchR, rightSpanCount) * effLinkDt;
+        }
+      } else if (!hasNext) {
+        if (insideLeft) stats.leftSeconds += dt;
+        if (insideRight) stats.rightSeconds += dt;
       }
 
-      if (insideRight) {
-        stats.rightRows += 1;
-        stats.rightSeconds += dt;
-        if (earliestRight < stats.firstRight) { stats.firstRight = earliestRight; stats.firstRightRow = row; }
-      } else if (grazeRightFrac > 0) {
-        stats.rightRows += 1;
-        stats.rightSeconds += grazeRightFrac * (linkDt > 0 ? linkDt : dt);
-        if (earliestRight < stats.firstRight) { stats.firstRight = earliestRight; stats.firstRightRow = row; }
-      }
+      if (insideLeft || (leftSpanCount > 0 && !wasInsideLeft)) stats.leftRows += 1;
+      if (earliestLeft < stats.firstLeft) { stats.firstLeft = earliestLeft; stats.firstLeftRow = row; }
 
-      if ((insideAny || grazedAny) && enteredAt < 0) enteredAt = row;
-      if (!insideAny && wasInside && exitAt < 0) exitAt = row;
-      else if (!insideAny && grazedAny && exitAt < 0) exitAt = Math.min(end, row + 1);
+      if (insideRight || (rightSpanCount > 0 && !wasInsideRight)) stats.rightRows += 1;
+      if (earliestRight < stats.firstRight) { stats.firstRight = earliestRight; stats.firstRightRow = row; }
+
+      if ((insideAny || chordHitAny) && enteredAt < 0) enteredAt = row;
+      if (!insideAny && (wasInside || chordHitAny) && exitAt < 0) {
+        exitAt = hasPrev ? Math.min(end, row + 1) : row;
+      }
       wasInside = insideAny;
+      wasInsideLeft = insideLeft;
+      wasInsideRight = insideRight;
       prevRow = row;
     }
 

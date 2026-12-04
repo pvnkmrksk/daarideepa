@@ -286,7 +286,8 @@ function buildHeading(state, analysis) {
     }
     const angleCenters = Float32Array.from({length: sectors}, (_, b) => -180 + b * (360 / sectors));
     return {
-      mode, density, nTime, sectors, angleCenters, timeBin, requestedTimeBin, maxTime,
+      mode, density, nTime, sectors, angleCenters, zeroCentered: true,
+      timeBin, requestedTimeBin, maxTime,
       panelCount: analysis.panelCount, panelNames: analysis.panelNames,
       animalNames: header.categories.animal,
       columns: Number(state.panelColumns) || 0,
@@ -343,7 +344,8 @@ function buildHeading(state, analysis) {
       }
     }
     return {
-      mode, vertices: Float32Array.from(out.vertices), panels: Uint16Array.from(out.panels),
+      mode, zeroCentered: true,
+      vertices: Float32Array.from(out.vertices), panels: Uint16Array.from(out.panels),
       colors: Uint8Array.from(out.colors), samples: Float32Array.from(out.samples),
       animals: Uint16Array.from(out.animals), trials: Float32Array.from(out.trials),
       steps: Float32Array.from(out.steps), maxTime, timeBin,
@@ -401,6 +403,7 @@ function buildHeading(state, analysis) {
   }
   return {
     mode,
+    zeroCentered: true,
     colorBy: state.colorBy,
     vertices: Float32Array.from(out.vertices), panels: Uint16Array.from(out.panels),
     colors: Uint8Array.from(out.colors), samples: Float32Array.from(out.samples),
@@ -799,7 +802,7 @@ function buildDiagnostics() {
 
 function buildFilterHistograms(analysis, state) {
   const segmentResultant = state.angleSource === "movement"
-    ? data.segmentMovementR : data.segmentOrientationR;
+    ? (activeSegmentMovementR || data.segmentMovementR) : data.segmentOrientationR;
   const fields = {
     trial: data.segmentTrial, step: data.segmentStep,
     replicate: data.segmentReplicate, resultant: segmentResultant,

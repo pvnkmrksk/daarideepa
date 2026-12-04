@@ -1,5 +1,7 @@
 /* Exact and asymptotic statistical inference plus summary tables for worker products. */
 
+const MAX_PAIRWISE_PANELS = 20;
+
 function wrapInferenceAngle(value) {
   return ((value + 180) % 360 + 360) % 360 - 180;
 }
@@ -432,7 +434,7 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
       angle: segAngle,
       r: Number.isFinite(segR) ? (segR > 1e-12 ? segR : 0) : NaN,
       orientationR: data.segmentOrientationR?.[seg] ?? NaN,
-      movementR: data.segmentMovementR?.[seg] ?? NaN,
+      movementR: ((typeof activeSegmentMovementR === "object" && activeSegmentMovementR) || data.segmentMovementR)?.[seg] ?? NaN,
       flightFraction,
       steeringVar: data.segmentSteeringVar?.[seg] ?? NaN,
       roiOutcome: outcomes[analysis.segmentOutcome?.[seg] || 0],
@@ -468,11 +470,13 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
   const animalTable = [];
   for (const agg of animalAgg.values()) {
     const r = agg.dirWeight > 0 ? Math.min(1, Math.hypot(agg.sin, agg.cos) / agg.dirWeight) : NaN;
+    const cleanR = Number.isFinite(r) ? (r > 1e-12 ? r : 0) : NaN;
     const angle = agg.dirWeight > 0 && r > 1e-12 ? Math.atan2(agg.sin, agg.cos) * radToDeg : NaN;
     const roiInfo = roiAnimalLookup.get(`${agg.panel}|${agg.animalCode}`);
     animalTable.push({
       panel: agg.panel,
       panelName: agg.panelName,
+      config: agg.panelName,
       animalCode: agg.animalCode,
       animal: agg.animal,
       fly: agg.fly,
@@ -486,7 +490,8 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
       medianSpeed: agg.speedN ? agg.speedSum / agg.speedN : NaN,
       tortuosity: agg.tortuosityN ? agg.tortuositySum / agg.tortuosityN : NaN,
       angle,
-      r: Number.isFinite(r) ? (r > 1e-12 ? r : 0) : NaN,
+      r: cleanR,
+      orientationR: cleanR,
       flightFraction: agg.flightN ? agg.flightSum / agg.flightN : NaN,
       leftFraction: roiInfo ? roiInfo.leftFraction : NaN,
       rightFraction: roiInfo ? roiInfo.rightFraction : NaN,
@@ -499,40 +504,124 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
 
 function buildStatistics(metrics, polar, analysis = null, state = null, roiProduct = null) {
   const metricNames = ["distance", "displacement", "speed", "tortuosity"];
-  const metricResults = metricNames.map(metric => {
+  const panelTotal = Math.max(metrics.panelCount || 0, polar.panelCount || 0);
+  const panelHasData = new Uint8Array(panelTotal);
+
+  const metricGroupsByKey = {};
+  for (const metric of metricNames) {
     const groups = Array.from({length: metrics.panelCount}, () => []);
-    for (let index = 0; index < metrics[metric].length; index += 1) {
-      if (Number.isFinite(metrics[metric][index])) groups[metrics.panel[index]]?.push(metrics[metric][index]);
+    const values = metrics[metric];
+    for (let index = 0; index < values.length; index += 1) {
+      if (Number.isFinite(values[index])) {
+        const p = metrics.panel[index];
+        if (groups[p]) {
+          groups[p].push(values[index]);
+          panelHasData[p] = 1;
+        }
+      }
     }
-    const omnibus = kruskalWallis(groups), pairwise = [];
-    for (let first = 0; first < groups.length; first += 1) for (let second = first + 1; second < groups.length; second += 1) {
-      pairwise.push({first, second, ...mannWhitney(groups[first], groups[second])});
-    }
-    holmAdjust(pairwise);
-    return {metric, omnibus, counts: groups.map(group => group.length), pairwise};
-  });
-  const polarGroups = Array.from({length: polar.panelCount}, () => []);
-  for (let index = 0; index < polar.angle.length; index += 1) polarGroups[polar.panel[index]]?.push(polar.angle[index]);
-  const circularPairwise = [];
-  for (let first = 0; first < polarGroups.length; first += 1) for (let second = first + 1; second < polarGroups.length; second += 1) {
-    circularPairwise.push({first, second,
-      ...circularMeanPermutation(polarGroups[first], polarGroups[second], (first + 1) * 8191 + (second + 1) * 131071, 4999)});
+    metricGroupsByKey[metric] = groups;
   }
-  holmAdjust(circularPairwise);
+
+  const polarGroups = Array.from({length: polar.panelCount}, () => []);
+  for (let index = 0; index < polar.angle.length; index += 1) {
+    const p = polar.panel[index];
+    if (polarGroups[p]) {
+      polarGroups[p].push(polar.angle[index]);
+      if (Number.isFinite(polar.angle[index])) panelHasData[p] = 1;
+    }
+  }
+
+  const populatedPanelList = [];
+  for (let p = 0; p < panelTotal; p += 1) {
+    if (panelHasData[p]) populatedPanelList.push(p);
+  }
+  const populatedPanels = populatedPanelList.length;
+  const pairwiseSkipped = populatedPanels > MAX_PAIRWISE_PANELS;
+  const iterateSubset = panelTotal > MAX_PAIRWISE_PANELS;
+
+  const metricResults = metricNames.map(metric => {
+    const groups = metricGroupsByKey[metric];
+    const omnibus = kruskalWallis(groups), pairwise = [];
+    if (!pairwiseSkipped) {
+      if (iterateSubset) {
+        for (let i = 0; i < populatedPanelList.length; i += 1) {
+          const first = populatedPanelList[i];
+          if (first >= groups.length) continue;
+          for (let j = i + 1; j < populatedPanelList.length; j += 1) {
+            const second = populatedPanelList[j];
+            if (second >= groups.length) continue;
+            pairwise.push({first, second, ...mannWhitney(groups[first], groups[second])});
+          }
+        }
+      } else {
+        for (let first = 0; first < groups.length; first += 1) {
+          for (let second = first + 1; second < groups.length; second += 1) {
+            pairwise.push({first, second, ...mannWhitney(groups[first], groups[second])});
+          }
+        }
+      }
+      holmAdjust(pairwise);
+    }
+    return {metric, omnibus, counts: groups.map(group => group.length), pairwise, pairwiseSkipped};
+  });
+
+  const circularPairwise = [];
+  if (!pairwiseSkipped) {
+    if (iterateSubset) {
+      for (let i = 0; i < populatedPanelList.length; i += 1) {
+        const first = populatedPanelList[i];
+        if (first >= polarGroups.length) continue;
+        for (let j = i + 1; j < populatedPanelList.length; j += 1) {
+          const second = populatedPanelList[j];
+          if (second >= polarGroups.length) continue;
+          circularPairwise.push({
+            first, second,
+            ...circularMeanPermutation(
+              polarGroups[first], polarGroups[second],
+              (first + 1) * 8191 + (second + 1) * 131071, 4999,
+            ),
+          });
+        }
+      }
+    } else {
+      for (let first = 0; first < polarGroups.length; first += 1) {
+        for (let second = first + 1; second < polarGroups.length; second += 1) {
+          circularPairwise.push({
+            first, second,
+            ...circularMeanPermutation(
+              polarGroups[first], polarGroups[second],
+              (first + 1) * 8191 + (second + 1) * 131071, 4999,
+            ),
+          });
+        }
+      }
+    }
+    holmAdjust(circularPairwise);
+  }
+
   const tables = analysis ? buildSummaryTables(analysis, state, roiProduct) : {segmentTable: [], animalTable: []};
+  const baseMethod = "Kruskal–Wallis uses the tie-corrected chi-square survival function. Two-sided Mann–Whitney comparisons use tie/continuity-corrected normal inference and Holm correction within each metric. Rayleigh uniformity p-values use Zar's approximation (CircStat) and are withheld below five independent units. Mean-angle comparisons use all units and 4,999 deterministic label permutations only when both groups have a non-uniform direction, then apply Holm correction. Trial units from the same animal can be dependent; choose animal units for between-animal inference.";
+  const skippedNote = pairwiseSkipped
+    ? ` All-pairs post-hoc comparisons (${populatedPanels} populated panels > ${MAX_PAIRWISE_PANELS} limit) are skipped because quadratic Holm multiplicity reduces pairwise power to zero; omnibus Kruskal–Wallis and per-panel Rayleigh tests remain exact.`
+    : "";
   return {
     panels: metrics.panelNames,
     metrics: metricResults,
     rayleigh: polarGroups.map((values, panel) => ({panel, ...rayleigh(values)})),
     circularPairwise,
+    pairwiseSkipped,
+    populatedPanels,
+    maxPairwisePanels: MAX_PAIRWISE_PANELS,
     segmentTable: tables.segmentTable,
     animalTable: tables.animalTable,
-    method: "Kruskal–Wallis uses the tie-corrected chi-square survival function. Two-sided Mann–Whitney comparisons use tie/continuity-corrected normal inference and Holm correction within each metric. Rayleigh uniformity p-values use Zar's approximation (CircStat) and are withheld below five independent units. Mean-angle comparisons use all units and 4,999 deterministic label permutations only when both groups have a non-uniform direction, then apply Holm correction. Trial units from the same animal can be dependent; choose animal units for between-animal inference.",
+    method: baseMethod + skippedNote,
   };
 }
 
 if (typeof module === "object" && module && module.exports) {
   module.exports = {
+    MAX_PAIRWISE_PANELS,
     logGamma, gammaSurvival, normalTwoSided, regularizedBeta, betaQuantile,
     exactBinomial, rankCombined, mannWhitney, kruskalWallis, wilcoxonPaired,
     holmAdjust, rayleigh, circularMean, circularDistance, circularMeanPermutation,

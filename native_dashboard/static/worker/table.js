@@ -34,6 +34,7 @@ let activeX = null;
 let activeZ = null;
 let activeOrientation = null;
 let activeMovement = null;
+let activeSegmentMovementR = null;
 let mirrorFrameEnabled = false;
 
 let configToMirrorConfig = null;
@@ -46,6 +47,10 @@ let customSegmentAxis = null;
 let customSegmentCoordinate = null;
 let reflectedTargetCache = new Map();
 let cachedAltitudeRange = null;
+let cachedHasAltitude = null;
+let sensorKinematicsCache = null;
+let sensorMirrorMovementCache = null;
+let sensorMirrorMovementKey = "";
 
 let lastBaseAnalysis = null;
 let lastAnalysis = null;
@@ -156,6 +161,10 @@ function initDataset(message) {
   autoMirrorFrameCache = null;
   autoMirrorFrameKey = "";
   cachedAltitudeRange = null;
+  cachedHasAltitude = null;
+  sensorKinematicsCache = null;
+  sensorMirrorMovementCache = null;
+  sensorMirrorMovementKey = "";
   currentFlight = null;
   overrideFlight = null;
   lastPooledSource = null; lastPooledAnalysis = null; lastPooledPanelKey = "";
@@ -205,6 +214,7 @@ function initDataset(message) {
   arenaX = data.x; arenaZ = data.z;
   activeX = data.x; activeZ = data.z;
   activeOrientation = data.orientation; activeMovement = data.movement;
+  activeSegmentMovementR = data.segmentMovementR || null;
   mirrorFrameEnabled = false;
 
   // Map raw config code -> mirrorConfig code so unchecked treatments never produce n=0 ghost panels.
@@ -241,11 +251,13 @@ function initDataset(message) {
     medianDt,
     hasExactRowDt: Boolean(data.rowDt),
     retentionRatio: sourceRows > 0 ? retainedRows / sourceRows : 1,
-    telemetry: header.telemetry || {
-      hasAltitudeY: Boolean(data.y),
+    telemetry: {
+      hasAltitudeY: hasNontrivialAltitude(),
       hasSensorPos: Boolean(data.sensPosX && data.sensPosY),
       hasSteeringVar: Boolean(data.segmentSteeringVar),
       hasEmptyRigs: Boolean(data.segmentEmptyRig),
+      ...(header.telemetry || {}),
+      hasAltitudeY: hasNontrivialAltitude(),
     },
     suggestedUnits: header.suggestedUnits || null,
     live: Boolean(message.columns),
@@ -287,10 +299,73 @@ function categoryFieldsMap() {
   return map;
 }
 
+function hasNontrivialAltitude() {
+  if (cachedHasAltitude !== null) return cachedHasAltitude;
+  if (!data?.y || !data.y.length) {
+    cachedHasAltitude = false;
+    return false;
+  }
+  let lo = Infinity, hi = -Infinity;
+  const yCol = data.y;
+  for (let i = 0; i < yCol.length; i += 1) {
+    const v = yCol[i];
+    if (v === v && v !== Infinity && v !== -Infinity) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+      if (hi - lo > 1e-4) {
+        cachedHasAltitude = true;
+        return true;
+      }
+    }
+  }
+  cachedHasAltitude = Number.isFinite(lo) && (hi - lo > 1e-4);
+  return cachedHasAltitude;
+}
+
+function ensureSensorKinematics() {
+  if (sensorKinematicsCache) return sensorKinematicsCache;
+  const sx = data?.sensPosX, sy = data?.sensPosY;
+  const n = sx ? sx.length : 0, ns = starts ? starts.length : 0;
+  const movement = new Float32Array(n);
+  movement.fill(NaN);
+  const segmentMovementR = new Float32Array(ns);
+  segmentMovementR.fill(NaN);
+  if (!sx || !sy || !starts || !ends) {
+    sensorKinematicsCache = {movement, segmentMovementR};
+    return sensorKinematicsCache;
+  }
+  const breakCol = data.breakBefore;
+  const radToDeg = 180 / Math.PI;
+  for (let seg = 0; seg < ns; seg += 1) {
+    const start = starts[seg], end = ends[seg];
+    if (end - start < 2) continue;
+    let sumSin = 0, sumCos = 0, valid = 0;
+    for (let row = start + 1; row < end; row += 1) {
+      if (breakCol && breakCol[row]) continue;
+      const dx = sx[row] - sx[row - 1];
+      const dy = sy[row] - sy[row - 1];
+      if (!(dx === dx && dx !== Infinity && dx !== -Infinity
+            && dy === dy && dy !== Infinity && dy !== -Infinity)) continue;
+      const stepLen = Math.hypot(dx, dy);
+      if (!(stepLen > 1e-9)) continue;
+      const inv = 1 / stepLen;
+      sumSin += dx * inv;
+      sumCos += dy * inv;
+      valid += 1;
+      movement[row] = Math.atan2(dx, dy) * radToDeg;
+    }
+    if (valid > 0) {
+      segmentMovementR[seg] = Math.min(1, Math.hypot(sumSin, sumCos) / valid);
+    }
+  }
+  sensorKinematicsCache = {movement, segmentMovementR};
+  return sensorKinematicsCache;
+}
+
 function resolveCoordinateSpace(state) {
   const requested = state?.coordinateSpace;
   if (requested === "sensor" && data?.sensPosX && data?.sensPosY) return "sensor";
-  if (requested === "altitude" && data?.y && data?.z) return "altitude";
+  if (requested === "altitude" && data?.z && hasNontrivialAltitude()) return "altitude";
   return "arena";
 }
 
@@ -550,12 +625,47 @@ function applyActiveSpaceOverlay(baseMirrorTag) {
   if (activeCoordinateSpace === "sensor" && data?.sensPosX && data?.sensPosY) {
     activeX = data.sensPosX;
     activeZ = data.sensPosY;
+    const sensorKin = ensureSensorKinematics();
+    activeSegmentMovementR = sensorKin.segmentMovementR;
+    if (!mirrorFrameEnabled) {
+      activeMovement = sensorKin.movement;
+    } else {
+      const mKey = `sensor:${baseMirrorTag}`;
+      if (!sensorMirrorMovementCache || sensorMirrorMovementKey !== mKey) {
+        const rawM = sensorKin.movement;
+        const n = rawM.length;
+        const mirroredM = new Float32Array(n);
+        const segCol = data.segment;
+        if (customSegmentReflected) {
+          for (let row = 0; row < n; row += 1) {
+            const seg = segCol[row];
+            if (customSegmentReflected[seg] === 1) {
+              mirroredM[row] = wrapAngle(customSegmentAxis[seg] === 1 ? 180 - rawM[row] : -rawM[row]);
+            } else {
+              mirroredM[row] = rawM[row];
+            }
+          }
+        } else {
+          const signs = data.segmentMirrorSign;
+          const zAxis = (selectCoordinateFrame.autoAxis || "x") === "z";
+          for (let row = 0; row < n; row += 1) {
+            const reflected = signs?.[segCol[row]] < 0;
+            mirroredM[row] = reflected ? wrapAngle(zAxis ? 180 - rawM[row] : -rawM[row]) : rawM[row];
+          }
+        }
+        sensorMirrorMovementCache = mirroredM;
+        sensorMirrorMovementKey = mKey;
+      }
+      activeMovement = sensorMirrorMovementCache;
+    }
     activeBoundsKey = "sensor:raw";
   } else if (activeCoordinateSpace === "altitude" && data?.y) {
     activeX = arenaZ;
     activeZ = data.y;
+    activeSegmentMovementR = data?.segmentMovementR || null;
     activeBoundsKey = `altitude:${baseMirrorTag}`;
   } else {
+    activeSegmentMovementR = data?.segmentMovementR || null;
     activeBoundsKey = `arena:${baseMirrorTag}`;
   }
   activeSegmentBounds = null;

@@ -343,7 +343,9 @@ async function testDdpkV21CoordinateSpacesAndReplayFloat64() {
   approx(occTotalTime, 1.0, 1e-4, 'Occupancy total time equals sum(rowDt)');
   const maxCellPct = Math.max(...rowDtCheck.products.heatmap.time) / occTotalTime * 100;
   approx(maxCellPct, 98.0, 1e-3, 'Dwell cell holds 98% of exact time (not 33.3% sample count)');
-  approx(rowDtCheck.products.roi.animals.rightResidence[0], 0.98, 1e-4, 'ROI residence integrates rowDt');
+  // Continuous link (2,2)@0.01s -> (4,4)@1.00s enters radius-1 circle at distance 1 from (4,4):
+  // chord fraction = 1 / hypot(2, 2), elapsed link time = 0.99s.
+  approx(rowDtCheck.products.roi.animals.rightResidence[0], (1 / Math.hypot(2, 2)) * 0.99, 1e-4, 'ROI residence integrates continuous chord');
   approx(rowDtCheck.products.windows.summaries[0].seconds, 0.02, 1e-4, 'Window A exact rowDt seconds');
   approx(rowDtCheck.products.windows.summaries[1].seconds, 0.98, 1e-4, 'Window B exact rowDt seconds');
   // Polar angle weighted by rowDt: 0.02s at 0° (cos=0.02) + 0.98s at 90° (sin=0.98) -> atan2(0.98, 0.02) ≈ 88.83°!
@@ -749,13 +751,231 @@ function testTwoMillionRowPerformanceGate() {
   };
 }
 
+function testPhase4AuditFixes() {
+  // 1. #25 §4.1: High-cardinality groupBy (92 animals across 3,220 trials) must NOT hang!
+  //    Pairwise loops are skipped (> MAX_PAIRWISE_PANELS = 20), returning omnibus KW + Rayleigh < 30ms.
+  const nPanels = 92, nTrials = 3220;
+  const pArr = Uint16Array.from({length: nTrials}, (_, i) => i % nPanels);
+  const metrics92 = {
+    panelCount: nPanels,
+    panelNames: Array.from({length: nPanels}, (_, i) => `Fly_${i}`),
+    panel: pArr,
+    distance: Float32Array.from({length: nTrials}, (_, i) => 10 + (i % nPanels) * 0.5 + (i % 7) * 0.1),
+    displacement: Float32Array.from({length: nTrials}, (_, i) => 8 + (i % 5) * 0.2),
+    speed: Float32Array.from({length: nTrials}, (_, i) => 2 + (i % 3) * 0.1),
+    tortuosity: Float32Array.from({length: nTrials}, (_, i) => 1.1 + (i % 4) * 0.05),
+  };
+  const polar92 = {
+    panelCount: nPanels,
+    panel: pArr,
+    angle: Float32Array.from({length: nTrials}, (_, i) => -90 + (i % nPanels) * 2),
+    r: new Float32Array(nTrials).fill(0.92),
+  };
+  const t92Start = performance.now();
+  const stats92 = inference.buildStatistics(metrics92, polar92);
+  const stats92Ms = performance.now() - t92Start;
+  assert.equal(stats92.pairwiseSkipped, true);
+  assert.equal(stats92.populatedPanels, 92);
+  assert.equal(stats92.maxPairwisePanels, 20);
+  assert.equal(stats92.circularPairwise.length, 0);
+  assert.ok(stats92.metrics.every(m => m.pairwise.length === 0 && m.pairwiseSkipped === true));
+  assert.ok(Number.isFinite(stats92.metrics[0].omnibus.h) && stats92.metrics[0].omnibus.df === 91);
+  assert.equal(stats92.rayleigh.length, 92);
+  assert.ok(stats92.method.includes('skipped'), 'Method text explains skipped all-pairs post-hoc');
+  assert.ok(stats92Ms < 50, `92-panel × 3220-trial buildStatistics should finish <50ms (got ${stats92Ms.toFixed(2)}ms)`);
+
+  // Boundary check: 20 populated panels STILL runs pairwise (190 pairs)!
+  const p20 = Uint16Array.from({length: 200}, (_, i) => i % 20);
+  const stats20 = inference.buildStatistics(
+    {
+      panelCount: 20, panelNames: Array.from({length: 20}, (_, i) => `P${i}`), panel: p20,
+      distance: Float32Array.from({length: 200}, (_, i) => i),
+      displacement: new Float32Array(200).fill(1),
+      speed: new Float32Array(200).fill(1),
+      tortuosity: new Float32Array(200).fill(1),
+    },
+    {panelCount: 20, panel: p20, angle: new Float32Array(200).fill(10), r: new Float32Array(200).fill(0.9)},
+  );
+  assert.equal(stats20.pairwiseSkipped, false);
+  assert.equal(stats20.circularPairwise.length, 190);
+
+  // 2. #25 §4.2 & §4.3 + #24 §3:
+  //    - Untouched ranges.resultant: [0, 1] preserves 1-row NaN segments & stationary/open-loop trials!
+  //    - Open-loop Optomotor (x=0, z=0, sensPosX/Y moving) computes sensor movement headings & R in sensor space!
+  //    - Flat Y ≡ 0 sets telemetry.hasAltitudeY = false and falls back altitude -> arena!
+  const optoHeaderBase = {
+    pattern: 'opto', datasetId: 'opto',
+    counts: {files: 1, sourceRows: 4, retainedRows: 4, segments: 2, animals: 2},
+    telemetry: {hasAltitudeY: true, hasSensorPos: true, hasSteeringVar: false, hasEmptyRigs: false},
+    categories: {
+      config: ['Optomotor'], mirrorConfig: ['Optomotor'], scene: ['Drum'],
+      vr: ['VR1', 'VR2'], fly: ['F1', 'F2'], folder: ['dir'], file: ['f.csv'],
+      animal: ['F1@VR1', 'F2@VR2'],
+    },
+    segmentIds: ['opto0', 'single1'],
+    ranges: {time: [0, 2], x: [0, 0], z: [0, 0], y: [0, 0], speed: [0, 0], rawSpeed: [0, 0], resultant: [0, 1]},
+    playbackQuantiles: {median: 2, p95: 2, p99: 2, max: 2},
+    rois: {},
+  };
+  // Seg 0: 3 rows open-loop (x=0, z=0, y=0, sensPosX=[0,3,6], sensPosY=[0,4,8] -> sensor heading atan2(3,4)≈36.87°, R=1.0)
+  // Seg 1: 1-row segment (segmentOrientationR = NaN, segmentMovementR = NaN)
+  const optoCols = {
+    x: new Float32Array(4), // all 0!
+    y: new Float32Array(4), // flat 0 -> hasAltitudeY MUST become false!
+    z: new Float32Array(4), // all 0!
+    sensPosX: Float32Array.of(0, 3, 6, 1),
+    sensPosY: Float32Array.of(0, 4, 8, 2),
+    time: Float32Array.of(0, 1, 2, 0),
+    rowDt: Float32Array.of(0.5, 1.0, 0.5, 0.0),
+    speed: new Float32Array(4),
+    rawSpeed: new Float32Array(4),
+    orientation: Float32Array.of(15, 15, 15, 30),
+    movement: new Float32Array(4).fill(NaN), // arena movement is 100% NaN in open-loop!
+    tortuosity: new Float32Array(4).fill(NaN),
+    segment: Uint32Array.of(0, 0, 0, 1),
+    breakBefore: Uint8Array.of(1, 0, 0, 1),
+    segmentConfig: new Uint16Array(2),
+    segmentMirrorConfig: new Uint16Array(2),
+    segmentMirrorSign: Int8Array.of(1, 1),
+    segmentScene: new Uint16Array(2),
+    segmentVr: Uint16Array.of(0, 1),
+    segmentFly: Uint16Array.of(0, 1),
+    segmentFolder: new Uint16Array(2),
+    segmentFile: new Uint16Array(2),
+    segmentAnimal: Uint16Array.of(0, 1),
+    segmentTrial: Float32Array.of(0, 1),
+    segmentStep: new Float32Array(2),
+    segmentReplicate: Float32Array.of(1, 1),
+    segmentPoints: Float32Array.of(3, 1),
+    segmentDuration: Float32Array.of(2, 0),
+    segmentDistance: new Float32Array(2),
+    segmentDisplacement: new Float32Array(2),
+    segmentMedianSpeed: new Float32Array(2),
+    segmentPeakSpeed: new Float32Array(2),
+    segmentTortuosity: new Float32Array(2).fill(NaN),
+    segmentOrientationR: Float32Array.of(1.0, NaN), // Seg 1 is 1-row -> NaN!
+    segmentMovementR: new Float32Array(2).fill(NaN), // Both NaN in arena!
+  };
+  const optoBin = encodeBinaryTable(optoHeaderBase, optoCols);
+  const optoHarness = createWorkerHarness();
+  const optoReady = optoHarness.send({type: 'init', header: optoBin.header, buffer: optoBin.buffer, bodyOffset: optoBin.bodyOffset});
+  assert.equal(optoReady.telemetry.hasAltitudeY, false, 'Flat Y ≡ 0 must report hasAltitudeY: false');
+
+  // Requesting altitude on flat Y ≡ 0 falls back to arena; untouched resultant [0, 1] keeps BOTH seg 0 & 1-row seg 1!
+  const arenaUntouchedR = optoHarness.send({
+    type: 'compute', scope: 'full', requestId: 1,
+    state: {groupBy: 'all', coordinateSpace: 'altitude', angleSource: 'movement', ranges: {resultant: [0, 1]}},
+  });
+  assert.equal(arenaUntouchedR.summary.coordinateSpace, 'arena');
+  assert.equal(arenaUntouchedR.summary.visibleSegments, 2, 'Untouched resultant [0, 1] preserves 1-row & open-loop NaN segments');
+
+  // Actively narrowing resultant [0.5, 1] in arena movement drops NaN segments -> 0 segments
+  const arenaNarrowedR = optoHarness.send({
+    type: 'compute', scope: 'trajectory', requestId: 2,
+    state: {groupBy: 'all', coordinateSpace: 'arena', angleSource: 'movement', ranges: {resultant: [0.5, 1]}},
+  });
+  assert.equal(arenaNarrowedR.summary.visibleSegments, 0);
+
+  // Switching to sensor space with angleSource: 'movement' computes sensor headings (atan2(3,4) ≈ 36.87°, R = 1.0)!
+  const sensorMove = optoHarness.send({
+    type: 'compute', scope: 'report', requestId: 3,
+    state: {
+      groupBy: 'all', coordinateSpace: 'sensor', angleSource: 'movement',
+      ranges: {resultant: [0.5, 1]}, minDisplacement: 5, headingMode: 'density',
+    },
+  });
+  assert.equal(sensorMove.summary.coordinateSpace, 'sensor');
+  assert.equal(sensorMove.summary.visibleSegments, 1, 'Seg 0 passes resultant >= 0.5 and sensor displacement >= 5');
+  assert.equal(sensorMove.products.polar.units, 1, 'Sensor movement heading populates Polar');
+  approx(sensorMove.products.polar.angle[0], Math.atan2(3, 4) * 180 / Math.PI, 1e-3, 'Sensor movement angle atan2(dx, dy)');
+  approx(sensorMove.products.polar.r[0], 1.0, 1e-5, 'Sensor movement R == 1.0');
+  assert.ok(sensorMove.products.direction.strength.some(v => v > 0.99), 'Sensor movement populates Flow arrows');
+  // #23 §7 & §8: Heading density zeroCentered: true + animalTable config & orientationR aliases!
+  assert.equal(sensorMove.products.heading.zeroCentered, true);
+  assert.equal(sensorMove.products.statistics.animalTable[0].config, 'All data');
+  approx(sensorMove.products.statistics.animalTable[0].orientationR, 1.0, 1e-5);
+
+  // 3. #23 §2 & §3: Continuous ROI chord residence & roiTrim preservation!
+  //    Seg 0: target-terminated (0,0)@0s -> (-3,0)@1s, r=1 at (-3,0), rowDt=[0.5, 0.0] => firstLeft=2/3s, leftRes=1/3s!
+  //    Seg 1: start-inside (-2.5,0)@0s -> (+5,0)@2s, r=1 at (-3,0), rowDt=[1.0, 1.0] => firstLeft=0s, leftRes=2/15s, visible links=1 under roiTrim!
+  //    Seg 2: start-inside Left (-3,0)@0s -> (+5,0)@1s (grazing Right (+3,0)!) -> (+6,0)@2s => roiTrim keeps grazed firstRight & trims row 2!
+  const chordHeader = {
+    pattern: 'chord', datasetId: 'chord',
+    counts: {files: 1, sourceRows: 7, retainedRows: 7, segments: 3, animals: 3},
+    categories: {
+      config: ['Choice'], mirrorConfig: ['Choice'], scene: ['S'],
+      vr: ['VR1'], fly: ['A', 'B', 'C'], folder: ['d'], file: ['f.csv'],
+      animal: ['A@VR1', 'B@VR1', 'C@VR1'],
+    },
+    segmentIds: ['c0', 'c1', 'c2'],
+    ranges: {time: [0, 2], x: [-5, 7], z: [-1, 1], speed: [0, 10], rawSpeed: [0, 10]},
+    playbackQuantiles: {median: 2, p95: 2, p99: 2, max: 2},
+    rois: {Choice: [{x: -3, z: 0, side: 'left'}, {x: 3, z: 0, side: 'right'}]},
+  };
+  const chordCols = {
+    x: Float32Array.of(0, -3, -2.5, 5, -3, 5, 6),
+    z: new Float32Array(7),
+    time: Float32Array.of(0, 1, 0, 2, 0, 1, 2),
+    rowDt: Float32Array.of(0.5, 0.0, 1.0, 1.0, 0.5, 1.0, 0.5),
+    speed: new Float32Array(7).fill(4),
+    rawSpeed: new Float32Array(7).fill(4),
+    orientation: new Float32Array(7),
+    movement: new Float32Array(7),
+    tortuosity: new Float32Array(7).fill(1),
+    segment: Uint32Array.of(0, 0, 1, 1, 2, 2, 2),
+    breakBefore: Uint8Array.of(1, 0, 1, 0, 1, 0, 0),
+    segmentConfig: new Uint16Array(3),
+    segmentMirrorConfig: new Uint16Array(3),
+    segmentMirrorSign: Int8Array.of(1, 1, 1),
+    segmentScene: new Uint16Array(3),
+    segmentVr: new Uint16Array(3),
+    segmentFly: Uint16Array.of(0, 1, 2),
+    segmentFolder: new Uint16Array(3),
+    segmentFile: new Uint16Array(3),
+    segmentAnimal: Uint16Array.of(0, 1, 2),
+    segmentTrial: Float32Array.of(0, 1, 2),
+    segmentStep: new Float32Array(3),
+    segmentReplicate: Float32Array.of(1, 1, 1),
+    segmentPoints: Float32Array.of(2, 2, 3),
+    segmentDuration: Float32Array.of(1, 2, 2),
+    segmentDistance: Float32Array.of(3, 7.5, 9),
+    segmentDisplacement: Float32Array.of(3, 7.5, 9),
+    segmentMedianSpeed: new Float32Array(3).fill(4),
+    segmentPeakSpeed: new Float32Array(3).fill(4),
+    segmentTortuosity: new Float32Array(3).fill(1),
+    segmentOrientationR: new Float32Array(3).fill(1),
+    segmentMovementR: new Float32Array(3).fill(1),
+  };
+  const chordBin = encodeBinaryTable(chordHeader, chordCols);
+  const chordHarness = createWorkerHarness();
+  chordHarness.send({type: 'init', header: chordBin.header, buffer: chordBin.buffer, bodyOffset: chordBin.bodyOffset});
+
+  const chordRes = chordHarness.send({
+    type: 'compute', scope: 'full', requestId: 1,
+    state: {groupBy: 'all', roiReach: 1.0, roiEntered: true, roiTrim: true},
+  });
+  // Animal 0 (seg 0): target-terminated (0,0)->(-3,0) in 1s -> leftResidence = 1/3 s (NOT 0.0s!)
+  approx(chordRes.products.roi.leftResidence[0], 1 / 3, 1e-4, 'Target-terminated residence == 1/3 s');
+  // Animal 1 (seg 1): start-inside (-2.5,0)->(5,0) in 2s -> leftResidence = 2/15 s (NOT 2.0s!)
+  approx(chordRes.products.roi.leftResidence[1], 2 / 15, 1e-4, 'Start-inside subsampled chord residence == 2/15 s');
+  // All 3 segments emit 1 trajectory link (2 kept vertices each; seg 2's 3rd vertex at x=6 is trimmed!)
+  assert.equal(chordRes.products.trajectory.links, 3, '2-sample start-inside trial stays visible under roiTrim & seg 2 tail is trimmed');
+  // Both Seg 1 ((-2.5,0)->(5,0)@2s => enters (+3,0) r=1 at x=2 => 4.5/7.5 * 2 = 1.2s)
+  // and Seg 2 ((-3,0)->(5,0)@1s => enters (+3,0) r=1 at x=2 => 5/8 * 1 = 0.625s) preserve grazed Right reaches under roiTrim!
+  const rightTimes = [...chordRes.products.roi.timeValues].filter((_, i) => chordRes.products.roi.timeSides[i] === 1);
+  assert.equal(rightTimes.length, 2, 'Grazed second-target latencies preserved under roiTrim');
+  approx(rightTimes[0], 1.2, 1e-4, 'Seg 1 grazed Right entry time == 1.2s');
+  approx(rightTimes[1], 5 / 8, 1e-4, 'Seg 2 grazed Right entry time == 0.625s');
+}
+
 async function main() {
   await testHighPrecisionCircularInference();
   await testDdpkV21CoordinateSpacesAndReplayFloat64();
   testMirrorPoolNoGhostPanels();
   testGeometricAccuracyRoiTransitionsDisplacementAndAngles();
+  testPhase4AuditFixes();
   const perf = testTwoMillionRowPerformanceGate();
-  console.log('PASS: worker accuracy, DDPK v2.1 coordinate spaces, geometry, statistics, and 2M-row performance', JSON.stringify(perf));
+  console.log('PASS: worker accuracy, DDPK v2.1 coordinate spaces, geometry, statistics, Phase 4 fixes, and 2M-row performance', JSON.stringify(perf));
 }
 
 main().catch(err => {
