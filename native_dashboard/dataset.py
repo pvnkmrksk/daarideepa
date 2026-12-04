@@ -570,12 +570,14 @@ def _build_native_dataset(
         orientation = movement.copy()
     local_tortuosity = _finite_float(frame["_local_tortuosity"])
 
-    # Optional 3D flight altitude (GameObjectPosY) & unwrapped sensor/treadmill coordinates
+    # Optional 3D flight altitude (GameObjectPosY) & unwrapped sensor/treadmill coordinates.
+    # Require finite Y span (ymax - ymin > 1e-4) so flat eye-height walking runs do not
+    # advertise 3D Altitude Z/Y coordinate space (#24 §3).
     altitude_y: np.ndarray | None = None
     if "GameObjectPosY" in frame:
         cand_y = _finite_float(frame["GameObjectPosY"])
         fin_y = cand_y[np.isfinite(cand_y)]
-        if fin_y.size and (float(np.max(np.abs(fin_y))) > 1e-6 or float(np.std(fin_y)) > 1e-6):
+        if fin_y.size and float(np.max(fin_y) - np.min(fin_y)) > 1e-4:
             altitude_y = cand_y
 
     sens_x: np.ndarray | None = None

@@ -24,6 +24,7 @@ _FILTER_COLUMNS = {
     "scene": "SceneName",
     "vr": "VR",
     "fly": "FlyID",
+    "animal": "AnimalID",
     "folder": "SourceFolder",
     "file": "SourceFile",
     "sex": "Sex",
@@ -64,25 +65,63 @@ def _json_param(query: Mapping[str, list[str]], key: str, default):
         return default
 
 
+def _parse_segment_ref(raw: Any) -> int | str | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        idx = int(text)
+        return idx if idx >= 0 else None
+    except ValueError:
+        return text
+
+
 def recipe_from_url(url: str) -> ViewRecipe:
     """Parse the analysis state persisted in a native-dashboard URL."""
 
     query = parse_qs(urlparse(str(url)).query)
     quality = _json_param(query, "quality", {})
-    state = {
+    if not isinstance(quality, Mapping):
+        quality = {}
+    solo_raw = query.get("solo", [None])[0]
+    solo_ref = _parse_segment_ref(solo_raw)
+    excl_raw = _json_param(query, "excl", None)
+    excl_list = (
+        [ref for item in excl_raw if (ref := _parse_segment_ref(item)) is not None]
+        if isinstance(excl_raw, list)
+        else []
+    )
+    state: dict[str, Any] = {
         "filters": _json_param(query, "filters", {}),
         "ranges": _json_param(query, "ranges", {}),
         "panelOrders": _json_param(query, "order", {}),
         "groupBy": query.get("group", ["config"])[0],
         "colorBy": query.get("color", ["categorical"])[0],
+        "coordinateSpace": query.get("coord", ["arena"])[0] or "arena",
         "angleSource": query.get("angle", ["orientation"])[0],
         "mirrorPool": query.get("mirror", ["0"])[0] == "1",
         **quality,
     }
+    if solo_ref is not None:
+        state["soloSegment"] = solo_ref
+    if excl_list:
+        state["excludedSegments"] = excl_list
+    live_filters = _json_param(query, "liveFilters", None)
+    filters_by_label = (
+        {str(k): [str(x) for x in v] for k, v in live_filters.items() if isinstance(v, list)}
+        if isinstance(live_filters, Mapping)
+        else {}
+    )
     return ViewRecipe(
         source=query.get("source", [""])[0],
         state=state,
-        filters_by_label={},
+        filters_by_label=filters_by_label,
         visuals={},
     )
 
@@ -106,27 +145,59 @@ def parse_view_recipe(value: str | Path | Mapping[str, Any]) -> ViewRecipe:
     return ViewRecipe(
         source=str(payload.get("source", "")),
         state=payload.get("state") or {},
-        filters_by_label=payload.get("filtersByLabel") or {},
+        filters_by_label=payload.get("filtersByLabel") if isinstance(payload.get("filtersByLabel"), Mapping) else {},
         visuals=payload.get("visuals") or {},
         schema=schema,
     )
 
 
 def _category_values(frame: pd.DataFrame, key: str) -> list[str]:
-    column = _FILTER_COLUMNS[key]
     first = frame.drop_duplicates("_seg_id", keep="first")
+    if key == "animal":
+        fly = (
+            first["FlyID"].astype("string")
+            if "FlyID" in first.columns
+            else pd.Series("unknown", index=first.index, dtype="string")
+        )
+        vr = (
+            first["VR"].astype("string")
+            if "VR" in first.columns
+            else pd.Series("unknown", index=first.index, dtype="string")
+        )
+        return [str(value) for value in pd.unique(fly + "@" + vr)]
+    column = _FILTER_COLUMNS[key]
+    if column not in frame.columns:
+        return ["unknown"]
     return [str(value) for value in pd.unique(first[column].astype("string"))]
 
 
-def _selected_labels(recipe: ViewRecipe, dataset: TrajectoryDataset, key: str):
-    explicit = recipe.filters_by_label.get(key)
-    if explicit:
-        return tuple(map(str, explicit))
-    codes = recipe.state.get("filters", {}).get(key) or []
-    if not codes or dataset.frame is None:
+def _selected_labels(recipe: ViewRecipe, dataset: TrajectoryDataset, key: str) -> tuple[str, ...] | None:
+    if key in recipe.filters_by_label:
+        explicit = recipe.filters_by_label.get(key)
+        if isinstance(explicit, (list, tuple)):
+            return tuple(str(v) for v in explicit)
+    raw_filters = recipe.state.get("filters")
+    if not isinstance(raw_filters, Mapping) or key not in raw_filters:
         return None
+    codes = raw_filters.get(key)
+    if codes is None:
+        return None
+    if not isinstance(codes, (list, tuple)):
+        return None
+    if len(codes) == 0:
+        return ()
+    if dataset.frame is None:
+        return ()
     values = _category_values(dataset.frame, key)
-    return tuple(values[int(code)] for code in codes if 0 <= int(code) < len(values)) or None
+    resolved: list[str] = []
+    for code in codes:
+        try:
+            idx = int(code)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= idx < len(values):
+            resolved.append(values[idx])
+    return tuple(resolved)
 
 
 def filter_spec_from_recipe(
@@ -138,6 +209,59 @@ def filter_spec_from_recipe(
     state = recipe.state
     ranges = state.get("ranges") or {}
     peak_range = ranges.get("peak")
+
+    has_empty_rigs = bool(
+        dataset.frame is not None
+        and "_segment_empty_rig" in dataset.frame.columns
+        and len(dataset.frame) > 0
+        and int(dataset.frame["_segment_empty_rig"].max()) > 0
+    )
+    exclude_empty_rigs = bool(
+        has_empty_rigs and state.get("excludeEmptyRigs", True) is not False
+    )
+
+    min_steer_raw = state.get("minSteeringVar")
+    min_steering_var: float | None = None
+    if min_steer_raw is not None and min_steer_raw != "":
+        try:
+            if float(min_steer_raw) > 0:
+                min_steering_var = float(min_steer_raw)
+        except (TypeError, ValueError):
+            pass
+
+    flight_only = bool(state.get("flightOnly"))
+    min_flight_fraction: float | None = None
+    if flight_only:
+        raw_pct = state.get("minimumFlightPercent")
+        try:
+            pct = float(raw_pct) if raw_pct is not None and raw_pct != "" else 80.0
+        except (TypeError, ValueError):
+            pct = 80.0
+        min_flight_fraction = max(0.0, min(1.0, pct / 100.0))
+
+    f_var_raw = state.get("flightVarianceThreshold")
+    flight_var_threshold: float | None = None
+    if f_var_raw is not None and f_var_raw != "":
+        try:
+            val = float(f_var_raw)
+            if val >= 0:
+                flight_var_threshold = val
+        except (TypeError, ValueError):
+            pass
+
+    solo_ref = _parse_segment_ref(state.get("soloSegmentId"))
+    if solo_ref is None:
+        solo_ref = _parse_segment_ref(state.get("soloSegment"))
+
+    excl_refs: list[int | str] = []
+    for key_name in ("excludedSegmentIds", "excludedSegments"):
+        seq = state.get(key_name)
+        if isinstance(seq, (list, tuple)):
+            for item in seq:
+                ref = _parse_segment_ref(item)
+                if ref is not None and ref not in excl_refs:
+                    excl_refs.append(ref)
+
     return FilterSpec(
         vel_threshold=state.get("jumpThreshold"),
         min_displacement=state.get("minDisplacement"),
@@ -148,6 +272,14 @@ def filter_spec_from_recipe(
         vrs=_selected_labels(recipe, dataset, "vr"),
         fly_ids=_selected_labels(recipe, dataset, "fly"),
         folders=_selected_labels(recipe, dataset, "folder"),
+        files=_selected_labels(recipe, dataset, "file"),
+        animals=_selected_labels(recipe, dataset, "animal"),
+        sex=_selected_labels(recipe, dataset, "sex"),
+        comment=_selected_labels(recipe, dataset, "comment"),
+        experimenter=_selected_labels(recipe, dataset, "experimenter"),
+        step_name=_selected_labels(recipe, dataset, "stepName"),
+        loop_index=_selected_labels(recipe, dataset, "loopIndex"),
+        swap_side=_selected_labels(recipe, dataset, "swapSide"),
         trial_range=tuple(ranges["trial"]) if ranges.get("trial") else None,
         step_range=tuple(ranges["step"]) if ranges.get("step") else None,
         replicate_range=tuple(ranges["replicate"]) if ranges.get("replicate") else None,
@@ -157,6 +289,14 @@ def filter_spec_from_recipe(
         velocity_range=tuple(peak_range) if peak_range else None,
         displacement_range=tuple(ranges["displacement"]) if ranges.get("displacement") else None,
         distance_walked_range=tuple(ranges["distance"]) if ranges.get("distance") else None,
+        coordinate_space=str(state.get("coordinateSpace") or "arena"),
+        exclude_empty_rigs=exclude_empty_rigs,
+        min_steering_var=min_steering_var,
+        flight_only=flight_only,
+        min_flight_fraction=min_flight_fraction,
+        flight_variance_threshold=flight_var_threshold,
+        solo_segment=solo_ref,
+        excluded_segments=tuple(excl_refs) if excl_refs else None,
     )
 
 
@@ -171,7 +311,7 @@ def load_view_recipe(value: str | Path | Mapping[str, Any]) -> RecipeResult:
         raise ValueError(f"No trajectory rows matched {recipe.source!r}")
     spec = filter_spec_from_recipe(recipe, dataset)
     result = filter_frame(dataset.frame, spec, stats=dataset.stats)
-    group_key = {"fly": "flyid", "folder": "file"}.get(
+    group_key = {"fly": "flyid", "file": "source_file"}.get(
         recipe.state.get("groupBy"), recipe.state.get("groupBy", "config")
     )
     groups = group_frames(result.filtered, group_by=group_key)

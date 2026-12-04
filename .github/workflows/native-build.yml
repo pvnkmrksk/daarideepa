@@ -8,7 +8,7 @@ on:
       - 'trajectory_dashboard/**'
       - 'requirements-native.txt'
       - 'requirements.txt'
-      - 'daari-deepa.spec'
+      - 'daarideepa.spec'
       - 'tools/**'
       - 'tests/**'
       - '.github/workflows/native-build.yml'

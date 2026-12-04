@@ -14,7 +14,7 @@
 2. Open the launcher listed in the [installation guide](docs/install.md). It starts the dashboard in your browser at `http://127.0.0.1:8060/`. Keep the terminal open during use.
 3. Choose **Source → Load sample**. The included synthetic recordings have two treatments and left/right targets. Try **Explore → Paths**, switch to **Occupancy** or **Flow**, or open **Targets** to see first-reach counts.
 
-For your own data, choose **Source** and enter a CSV path, a folder, or a recursive glob on the computer running the dashboard. MATREX trajectory files can be read alongside their config JSON and animal metadata. See the [settings manual](docs/manual.md) for data columns, filters, view controls, recipes, and export options.
+For your own data, choose **Source** to browse folders directly (`/api/browse`), drop a folder from Finder/Explorer, or enter a CSV path, folder, or recursive glob on the computer running the dashboard. MATREX trajectory files are read alongside their scene JSON and animal metadata (`AnimalMetadata.json` / `FlyMetaData.json`, plus ancestor `StreamingAssets/` configs). See the [settings manual](docs/manual.md) for coordinate spaces (`Arena`, `Sensor`, `Altitude`), 3-tab controls, `Cmd+K` shortcuts, recipes, and PNG/SVG/HTML export options.
 
 ## Live experiments and recorded replay
 
@@ -27,4 +27,4 @@ See the [live telemetry guide](LIVE_TELEMETRY.md) for addresses, connection setu
 
 [Install from source](docs/install.md#install-from-source) · [Native architecture](NATIVE_ARCHITECTURE.md) · [Legacy Dash interface and pipeline](LEGACY_DASH.md) · [Build checks](https://github.com/pvnkmrksk/daarideepa/actions/workflows/native-build.yml) · [Release runbook](docs/releasing.md)
 
-Use the [recorded flight controls](docs/manual.md#recorded-flight) with MATREX CSVs that include flight telemetry. To benchmark the worker on a local recording, run `python -m scripts.benchmark_native "/path/to/recordings"` with Node.js available. The command keeps its binary payload in a temporary directory.
+Use the [recorded flight controls](docs/manual.md#recorded-flight-and-path-tortuosity) with MATREX CSVs that include explicit flight telemetry or Rekkefly `SensRotYRad` wingbeat differential columns. To benchmark the worker on a local recording, run `python scripts/benchmark_native.py "/path/to/recordings"` (or `python -m scripts.benchmark_native ...`) with Node.js available. The command keeps its binary payload in a temporary directory.

@@ -1,67 +1,60 @@
 # daarideepa settings manual
 
-Start the app using the [installation guide](install.md). Open **Source → Load sample** to try the controls with two synthetic treatments. Use the **☰** button to open the analysis sidebar.
+Start the app using the [installation guide](install.md). Open **Source → Load sample** to try the controls with two synthetic treatments. Use the **☰** button to open the analysis sidebar, press **⌘K** / **Ctrl+K** (or **/**) for the fuzzy Command Palette, or press **?** for all keyboard shortcuts.
 
 ## Load and navigate
 
-**Source** accepts a CSV, a directory searched recursively, or a glob such as `/data/choice/**/*.csv.gz`. You can also drop a folder the dashboard server can locate. If dragging fails, paste the absolute path. Files must be readable by the server process. Set `TRAJ_DATA_ROOT` before launching if the folder picker needs to search outside the project tree.
+**Source** accepts a CSV, a directory searched recursively, or a glob such as `/data/choice/**/*.csv.gz`, and provides a built-in read-only **Folder browser** (`/api/browse`) with root pills, breadcrumbs, CSV/byte/rig hints, and recent paths. You can also drag and drop a folder from Finder/Explorer: mounted `/Volumes/*` roots, `TRAJ_DATA_ROOT`, and the workspace tree are matched locally without uploading files. When a session folder sits alongside sibling runs, use the top-rail **◀ / ▶** stepper (**Shift+[** / **Shift+]**) to step across sessions in one click.
 
-MATREX files contain **Current Time**, **CurrentTrial**, **CurrentStep**, **GameObjectPosX**, and **GameObjectPosZ**. **GameObjectRotY** provides body yaw in degrees, **ConfigFile** identifies the scene JSON, and **AnimalID** identifies the animal. Keep scene JSON and animal metadata with the recording. The loader accepts canonical `AnimalMetadata.json` and the older `FlyMetaData.json`. A segment is scoped to a source file, trial, and step. Positive X is right and positive Z is forward. Time charts normally use seconds since the segment started.
+MATREX trajectory CSVs require **Current Time**, **CurrentStep**, **GameObjectPosX**, and **GameObjectPosZ** (**CurrentTrial** is optional and defaults to `0` on older 2023 schemas). Optional columns unlock additional coordinate spaces and metadata: **GameObjectRotY** (body yaw in degrees), **GameObjectPosY** (3D flight altitude), **SensPosX** / **SensPosY** (unwrapped spherical-treadmill or wingbeat coordinates), **SensRotYRad** / **SensRotY** (Rekkefly wingbeat differential or ball yaw), **ConfigFile**, **AnimalID** / **FlyID**, and protocol columns (**stepName**, **loopIndex**, **blackSideAtTrialStart**). Preflight automatically skips macOS `._*` AppleDouble files, non-trajectory sidecars (`*SimulatedData*`, `*BandData*`, `DL220THP_Thermo*`), and virtual stimulus CSVs (`*Clone*`, `Grating Generator`), and deduplicates archive/backup copies by size and content digest. Keep scene JSON and animal metadata (`AnimalMetadata.json` or `FlyMetaData.json`, plus optional `StreamingAssets/` scene JSONs) with the recording; multi-session parameter sweeps with differing target coordinates under one config name are resolved automatically per folder. A segment is scoped to `SourceFile + CurrentTrial + CurrentStep`. Positive X is right and positive Z is forward.
 
-Select a workspace from the top rail. In **Explore**, select a spatial layer. Drag a spatial plot to pan, scroll or pinch to zoom, and double-click to fit. The Cartesian views share an equal-scale X/Z viewport. Shift + wheel scrolls the page. **Reset view** fits the plots. **Clean view** removes controls for presentation. **Update analysis** applies pending settings.
+Select a workspace from the top rail (**1–7**), or switch spatial layers in **Explore** (**← / →**). Drag a spatial plot to pan, scroll or pinch to zoom, and double-click (or **F**) to fit. Removable chips in the **Active filter bar** summarize every active subset or quality gate. **Clean** (**C**) hides chrome and collapses the sidebar for presentation. **Reset view** fits the plots.
 
 ## Sidebar settings
 
-| Group | Controls |
-| --- | --- |
-| Dataset and animal visibility | Counts describe the retained source. Toggle animals individually or use **Show all**, **Hide all**, or **Invert**. |
-| Subsets and panels | Split by **Treatment**, **Scene**, **VR arena**, **Animal**, **Source folder**, or pool all. Colour by the active panel, a category, ROI outcome, trial, replicate order, time, velocity, or tortuosity. **Neutral** uses a single path colour. **Point budget** decimates displayed paths. **Panel columns** sets layout. **Moving samples only** uses the **Walk threshold**. **Spatial grid** and **Marginal distributions** toggle their overlays. |
-| Mirror pairing | **Pool matched panel pairs** combines matched groups in one reference frame. Enable pairing within the selected split, choose X or Z and the mirror line coordinate, then add or remove the pairs. The preview shows the reflection line in the spatial views. |
-| Data filters | Select category values with the checklist, **All**, **None**, or **Invert**. Set lower and upper ranges for trial, step, replicate order, local time, resultant R, peak smoothed velocity, net displacement, and distance. **Jump threshold** gates large movements, **Buffer (ms)** extends the rejected interval around a jump, **Min displacement** removes short-displacement segments, and **Trim each edge** removes time at both ends. Inspect the retained counts after filtering. |
-| Flight | Appears for recorded flight telemetry. **Dim non-flying intervals** desaturates known non-flying sections while preserving the chosen colours. **Filter by trial flight time** keeps complete segments meeting **Minimum flying (%)**, which defaults to 80%. **Variance override (rad²)** changes the flight decision used by both controls. |
-| Targets and ROI mask | Show target rings from the scene JSON, set the **Reach radius**, restrict analysis to **Reached trials only**, or **Trim after ROI exit**. Set **Expected right fraction** for the exact two-sided first-choice test. Its default is 0.50. |
-| Plot display names and panel order | Choose a label set and rename the displayed categories. Drag panels or use their arrows. Labels and order apply to the linked views. |
-| View recipe (JSON) | **Capture** records source, filters, layout, labels, units, viewport, and visual settings. **Copy** or **Download** saves it. Paste a recipe and choose **Apply** to restore it. To use a recipe on another machine, make the recorded source path accessible there or load the equivalent dataset first. |
-| Statistical unit | Use **Trial** for trial-level summaries or **Animal** to aggregate repeated observations within each animal. **Polar R min/max** limits resultant magnitude. **Valid points min** excludes resultants with too few contributing observations. |
-| Units and figure size | Set how many cm, m, mm, or world units equal one data unit. This changes display units. Set export panel width and height and choose an automatic or fixed on-screen plot height. |
+Controls are organized into three scoped tabs beneath the dataset provenance badge (showing retained segments, rows, animals, and effective `Δt`):
 
-## Explore layers
+| Tab & group | Controls |
+| --- | --- |
+| **Subset & Split** · Dataset and animal visibility | Toggle animals individually (with colour swatches; double-click to solo) or use **Show all**, **Hide all**, or **Invert**. |
+| **Subset & Split** · Subsets, coordinate space, and panels | Choose **Coordinate space**: **Arena (X/Z)**, **Sensor (SensPosX/Y)** for open-loop treadmill runs, or **Altitude (Z/Y)** for 3D flight trajectories. Split or colour by **Treatment**, **Scene**, **VR arena**, **Animal**, **Source folder**, dynamic MATREX metadata (**Sex**, **Session comment**, **Experimenter**, **Step name**, **Loop index**, **Initial swap side**), **ROI outcome**, **Trial**, **Replicate order**, **Time**, **Velocity**, **Tortuosity**, **Altitude**, or **Flight state**. Set **Point budget**, **Panel columns**, **Moving samples only** (**Walk threshold**), **Spatial grid**, and **Marginal distributions** (**M**). |
+| **Subset & Split** · Mirror pairing | **Pool matched panel pairs** (**R**) combines matched left/right or control groups in one reference frame around a configurable X or Z mirror coordinate, persisted in URLs and JSON view recipes. |
+| **Filters & Gates** · Data filters and rig gates | Filter categories with **All**, **None**, or **Invert**. Set ranges for trial, step, replicate order, local time, resultant `R` (`0.01` step), peak smoothed velocity, net displacement, and distance. Enable **Exclude empty / unmounted rigs** (auto-detected from `system_config.json` and motionless placeholder IDs) or **Min steering variance (rad²)** to gate tethered open-loop artifacts, plus **Jump threshold**, **Buffer (ms)**, **Min displacement**, and **Trim each edge**. |
+| **Filters & Gates** · Flight & Targets | **Flight** appears for explicit `flightDetected` columns or auto-derived Rekkefly `SensRotYRad` wingbeat variance (**Dim non-flying intervals**, **Filter by trial flight time**, **Minimum flying (%)**, **Variance override**). **Targets and ROI mask** controls target ring visibility, **Reach radius**, **Reached trials only**, **Trim after ROI exit**, and **Expected right fraction** (`0.50` default). |
+| **Style & Recipe** · Labels, statistical unit, units, and recipe | Rename categories and drag panels to reorder linked views. Choose **Statistical unit** (**Trial** vs **Animal**), **Polar R min/max**, and **Valid points min**. Display units (**cm** or **m**) auto-detect from scene scale and arena extent with manual override. **Capture**, **Copy**, **Download**, or **Apply** a `daari-deepa-view/v1` JSON recipe (loadable in Python via `trajectory_dashboard.load_view_recipe()`). |
+
+## Explore layers and trial inspection
 
 | Layer | Controls and interpretation |
 | --- | --- |
-| Paths | **Displayed trials** and **New sample** control the visible subset. **Path style** sets line width and opacity. Click near a path for its segment. **Play** animates the path. **Playback settings** offers simultaneous, single-segment, and sequential modes, a segment selector and arrows, an all-segment duration cap, speed, and a time scrubber. |
-| Occupancy | **Heatmap settings** selects seconds, samples, or percent per cell, linear or log colour scale, percentile or fixed colour limits, minimum/maximum colour values, grid size, central percentage, and origin-centred cells. |
-| Flow | **Direction source** switches between body orientation and movement heading. Set abundance in samples or seconds, direction hue or neutral colour, illustrative or measured-velocity particles, percentile or fixed limits and their bounds, emission density, trail persistence, playback speed, and angular spread. |
-| Polar | Select the direction source and **Resultant vectors**, **Resultant histogram**, or **All-heading density**. The direction source also affects the R filter, Flow, Heading, and circular statistics. |
-| Transitions | Choose paths that **Crossed opposite half** or **Ended opposite half** after entering each cell. Show a fraction or count, set minimum support, choose a split axis and coordinate, and style selected paths with width and opacity. Click a cell to inspect contributing paths. |
-| Overview | Compare Paths, Occupancy, Flow, and Transitions in a pooled four-view layout or with each treatment shown separately. |
+| Paths | **Displayed trials** and **New sample** control the visible subset. Click any trajectory (or any observation dot in **Metrics**, **Polar**, or **Targets**) to open the **Pinned Trial Inspector** with full segment telemetry and 1-click **Solo trial**, **Play trial**, **Solo animal**, **Jump to Paths**, and **Exclude trial**. **Play** (**Space**) and **Playback settings** drive simultaneous, single-segment, or sequential animation with `[` / `]` steppers and a full-width scrubber. |
+| Occupancy | **Heatmap settings** selects time (`rowDt`-weighted seconds), samples, or percent per cell, linear or log scale, percentile or fixed colour limits, grid size, central percentage, and origin-centred cells. |
+| Flow | **Direction source** switches between body orientation and movement heading (including sensor-space step headings in **Sensor** space). Configure abundance, direction hue, illustrative vs measured-velocity particles, density, trail persistence, speed, and angular spread. |
+| Polar | View **Resultant vectors**, **Resultant histogram**, or **All-heading density** (`0°`-centred sectors) with two-decimal Rayleigh `R` summaries and click-to-inspect observations. |
+| Transitions | Inspect paths that **Crossed opposite half** or **Ended opposite half** after entering each grid cell (continuous segment traversal across subsampled chords). |
+| Overview | Compare **Paths**, **Occupancy**, **Flow**, and **Polar** side-by-side in a `2×2` layout (pooled or per-panel), with composite `2×2` **PNG** and vector **SVG** export. |
 
-**Curtain** (shortcut **C**) defines shared spatial subsets. Enable **Match paths**, choose **Any ring** or **All rings**, and toggle **Faint context** to see excluded paths. Add or delete rings, choose the active ring, and set its centre X/Z and radius numerically or with the slider. On a Cartesian view, drag the centre to move the ring and its edge to resize it.
+**Curtain** (shortcut **O**) defines shared spatial ring subsets (**Match paths**, **Any ring** or **All rings**, **Faint context**). Drag a ring's centre to move it or its edge to resize it across Cartesian spatial views.
 
-## Recorded flight
+## Recorded flight and path tortuosity
 
-Choose your usual **Colour** setting, then turn on **Flight → Dim non-flying intervals**. Paths and trial heading traces keep their original colours for flying and unmeasured intervals. Known non-flying intervals retain a little of the base hue at lower opacity. At reduced drawing resolution, a link is dimmed only when every retained interval it spans is known to be non-flying. Use **Colour → Flight state** for a separate three-colour view.
+When MATREX saves `flightDetected` / `flightVarianceRadiansSquared`, a blank override uses the recorded detector state; on Rekkefly tethered-flight recordings without `flightDetected`, rolling 1-second angular variance of differential wingbeat `SensRotYRad` (`WBA_L − WBA_R`, default threshold `0.01 rad²`) is derived automatically before row retention. **Flight → Dim non-flying intervals** desaturates non-flying intervals, while **Filter by trial flight time** keeps segments meeting **Minimum flying (%)** across all workspaces.
 
-**Flight → Filter by trial flight time** applies the same whole-segment selection to the analysis plots, targets, statistics, and metrics. The retained trials can still contain non-flying intervals. The standalone Diagnostics histograms show the loaded source for reference.
+Local path **Tortuosity** (`path / chord`) is computed over a frame-rate-independent `2.0 s` sliding time window (stationary or 1-sample segments remain `NaN`, never `1.0`). Circular resultants (`segmentOrientationR`, `segmentMovementR`) and steering variance (`segmentSteeringVar`) are computed on full pre-retention trajectories so subsampling never inflates `R`.
 
-A blank override uses MATREX's saved `flightDetected` decision, including its confirmation and hysteresis. An override classifies measured `flightVarianceRadiansSquared` strictly above the entered threshold. The filter divides flying seconds by the full duration of each source file × trial × step segment. Missing measurements and sampling gaps longer than one second contribute no flying time. Segments without any measured duration are excluded while filtering. The saved decision uses the source samples before the dashboard's row budget is applied. If loading thins the data, an override uses retained variance measurements weighted by the measured time they represent, so near-cutoff trials can differ from an unthinned load. Use `TRAJ_LOAD_ROW_BUDGET=0` for full-resolution override checks.
+## Other workspaces and exports
 
-Choose **Colour → Tortuosity** to map local path winding or open **Metrics** to compare the per-trial median of the local ratio. A straight path has tortuosity 1. The recorded path colour scale caps at the 99th percentile for readability.
-
-## Other workspaces
-
-- **Targets** shows first left, right, simultaneous, and unreached outcomes and the numbers that ever reached either target. Download counts, exact intervals and p-values with **Export counts · CSV**.
-- **Windows** compares residence, within-window distance, and heading in two rectangular regions. Choose **Edit windows** to set X and Z minima and maxima for A and B. **Show rectangles on Paths** overlays the windows.
-- **Heading** shows signed heading over local time. Choose trial traces, animal circular mean, or a time-by-heading heatmap. Set the time bin and number of angle sectors for the heatmap.
-- **Metrics** shows distance, displacement, speed and tortuosity by segment. **Statistics** shows group comparisons and circular tests. Interpret repeated trials using the appropriate **Statistical unit**.
-- **Diagnostics** shows loader and analysis counts plus velocity and displacement distributions. Plot limits can hide the upper tail for readability. Calculations retain those observations unless a filter excludes them.
-- **Export native report** creates self-contained HTML with figures, analysis tables and the current recipe. The figure export controls create presentation PNGs.
+- **Targets** disaggregates first-choice fractions, `rowDt`-weighted target residence, continuous-chord entry latency, and heading error by **Panel × Side** (`<Treatment> · L`, `<Treatment> · R`) with paired animal lines, violins, exact Clopper–Pearson intervals, binomial p-values, and **Export counts · CSV**.
+- **Windows** compares residence, within-window distance, and heading across two editable rectangles **A** and **B** with paired Wilcoxon tests.
+- **Heading** plots signed heading over local time as trial traces (seam-split at `±180°`), animal circular means, or a `0°`-centred time-by-heading heatmap.
+- **Metrics** compares distance, displacement, speed, and tortuosity across treatments with Kruskal–Wallis omnibus p-values and Holm-adjusted Mann–Whitney compact letters.
+- **Statistics** presents Rayleigh circular tests, Holm-adjusted pairwise tests, and a sortable, filterable **Trial / Animal Summary Table** with **CSV** export.
+- **Diagnostics** reports discovered/duplicate/clone/sidecar/empty-rig counts alongside source distributions.
+- Top-rail **PNG**, **SVG**, and **Export native report** generate high-DPI rasters, publication vector `<svg>` figures (including `2×2` **Overview** composites), and self-contained offline HTML reports with interactive zoom, animated flow, summary tables, and embedded view recipes.
 
 ## Live and recorded replay
 
-Open **Live MATREX telemetry** from the sidebar. In **Live**, enter the Unity publisher address (normally `tcp://127.0.0.1:9880`) and topic (normally `matrex.telemetry.v2`), then select **Connect**. The status panel shows session, scene, phase, FPS, units, tracker state, and receiver diagnostics. **Pause view** holds the plotted sample window. **Resume view** catches up. **Clear viewing window** empties this browser's observed history. The receiver keeps working while paused. See the [telemetry guide](../LIVE_TELEMETRY.md) for remote viewers, ports, and how connection permissions work.
-
-For a saved run, the **Paths** playback controls work independently. If MATREX launches its linked **Recorded replay** workspace, **Play/Pause** and the time scrubber follow Unity's replay clock. **Fit trajectories** resets the plot viewport, **Reload trajectories** reads the recording again, and **Show full path context** toggles the faint complete paths. See the [replay protocol](../native_dashboard/REPLAY_PROTOCOL.md).
+Open **Live MATREX telemetry** from the sidebar (`/live/`), enter the ZeroMQ publisher (`tcp://127.0.0.1:9880`) and topic (`matrex.telemetry.v2`), and select **Connect**. Use **Pause view**, **Resume view**, and **Clear viewing window** without interrupting background reception; see [LIVE_TELEMETRY.md](../LIVE_TELEMETRY.md). Linked Unity **Recorded replay** (`/static/replay.html`) follows Unity's wall-clock timeline (`float64` sub-millisecond offsets); see [REPLAY_PROTOCOL.md](../native_dashboard/REPLAY_PROTOCOL.md).
 
 ## Command-line options
 
@@ -70,9 +63,9 @@ For a saved run, the **Paths** playback controls work independently. If MATREX l
 | `--glob PATH` | Preload a recorded CSV, folder, or glob. |
 | `--host ADDRESS` and `--port NUMBER` | Set the server bind address and port. Defaults are 127.0.0.1 and 8060. |
 | `--telemetry ENDPOINT` and `--telemetry-topic TOPIC` | Choose the live publisher and topic at startup. |
-| `--live-only` | Start in Live and disable recorded file loading. |
+| `--live-only` | Start in Live and disable recorded file loading and `/api/browse`. |
 | `--open-browser` and `--no-browser` | Choose whether to open the browser at startup. |
 | `--debug` and `--log-level LEVEL` | Enable development serving or set terminal logging detail. |
-| `--replay-token TOKEN` | Enable the MATREX-owned loopback replay bridge. MATREX supplies the token when it launches the viewer. |
+| `--replay-token TOKEN` | Enable the MATREX-owned loopback replay bridge. |
 
 See the [legacy Dash guide](../LEGACY_DASH.md) if you launch `app.py`.

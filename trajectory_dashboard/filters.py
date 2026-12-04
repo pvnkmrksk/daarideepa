@@ -481,6 +481,136 @@ def compute_segment_stats(
     return out.loc[lens >= 1].reset_index(drop=True)
 
 
+def _rolling_time_variance_rad2(
+    values: np.ndarray,
+    times_ns: np.ndarray,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    window_sec: float = 1.0,
+) -> np.ndarray:
+    """Segment-bounded rolling variance in ``rad²`` over ``window_sec``."""
+
+    n = len(values)
+    if n == 0:
+        return np.zeros(0, dtype=np.float32)
+    t_sec = times_ns.astype(np.float64) / 1e9
+    lens = ends - starts
+    seg_codes = np.repeat(np.arange(len(starts), dtype=np.int64), lens)
+    seg_start_row = np.repeat(starts, lens)
+    t_rel = t_sec - t_sec[seg_start_row]
+    max_span = max(1000.0, float(np.nanmax(t_rel)) * 4.0 + window_sec * 4.0)
+    composite = seg_codes.astype(np.float64) * max_span + t_rel
+    anchor = np.maximum(
+        seg_start_row,
+        np.searchsorted(composite, composite - window_sec, side="left"),
+    )
+    idx = np.arange(n, dtype=np.int64)
+    hi = idx + 1
+
+    valid = np.isfinite(values)
+    v = np.where(valid, values.astype(np.float64), 0.0)
+    cs1 = np.concatenate(([0.0], np.cumsum(v)))
+    cs2 = np.concatenate(([0.0], np.cumsum(v * v)))
+    ccnt = np.concatenate(([0], np.cumsum(valid.astype(np.int64))))
+
+    cnt = ccnt[hi] - ccnt[anchor]
+    s1 = cs1[hi] - cs1[anchor]
+    s2 = cs2[hi] - cs2[anchor]
+    out = np.full(n, np.nan, dtype=np.float32)
+    ok = cnt >= 3
+    if ok.any():
+        mean = s1[ok] / cnt[ok]
+        var = np.maximum(0.0, s2[ok] / cnt[ok] - mean * mean)
+        out[ok] = var.astype(np.float32)
+    return out
+
+
+def compute_segment_flight_fraction(
+    df: pd.DataFrame,
+    starts: np.ndarray | None = None,
+    ends: np.ndarray | None = None,
+    *,
+    variance_threshold: float | None = None,
+) -> np.ndarray | None:
+    """Compute per-segment flying fraction (0..1) from explicit or Rekkefly WBA telemetry.
+
+    Returns ``None`` when neither explicit MATREX flight columns nor Rekkefly
+    differential ``SensRotYRad`` telemetry exist on ``df``.
+    """
+
+    if df is None or len(df) == 0:
+        return None
+    has_explicit = (
+        "flightDetected" in df.columns or "flightVarianceRadiansSquared" in df.columns
+    )
+    srad = None
+    has_rekkefly_rad = False
+    if not has_explicit and "SensRotYRad" in df.columns:
+        srad = pd.to_numeric(df["SensRotYRad"], errors="coerce").to_numpy(dtype=np.float64)
+        if is_differential_steering_rad(df, srad):
+            has_rekkefly_rad = True
+    if not has_explicit and not has_rekkefly_rad:
+        return None
+
+    if starts is None or ends is None:
+        _, starts, ends = _segment_codes_and_bounds(df)
+    times = df["Current Time"].to_numpy(dtype="datetime64[ns]").view("int64")
+    duration = (times[ends - 1] - times[starts]) / 1e9
+    span = np.zeros(len(df), dtype=np.float64)
+    if len(df) > 1:
+        span[:-1] = np.diff(times) / 1e9
+    span[ends - 1] = 0.0
+    span[(span <= 0) | (span > 1)] = 0.0
+
+    variance = None
+    if has_explicit:
+        if "flightVarianceRadiansSquared" in df.columns:
+            variance = pd.to_numeric(
+                df["flightVarianceRadiansSquared"], errors="coerce"
+            ).to_numpy(dtype=np.float64)
+            variance[(variance < 0) | ~np.isfinite(variance)] = np.nan
+        if variance_threshold is not None and variance is not None:
+            thr = float(variance_threshold)
+            status = np.where(np.isfinite(variance), 1 + (variance > thr), 0).astype(np.uint8)
+        elif "flightDetected" in df.columns:
+            values = df["flightDetected"]
+            if pd.api.types.is_bool_dtype(values.dtype):
+                status = 1 + values.to_numpy(dtype=np.uint8)
+            else:
+                names = values.astype("string").str.strip().str.lower()
+                status = (
+                    names.map({
+                        "true": 2, "false": 1, "1": 2, "0": 1, "1.0": 2, "0.0": 1,
+                    })
+                    .fillna(0)
+                    .to_numpy(dtype=np.uint8)
+                )
+        else:
+            threshold: float | np.ndarray = 0.01
+            if variance_threshold is not None:
+                threshold = float(variance_threshold)
+            elif "flightThresholdRadiansSquared" in df.columns:
+                thresholds = pd.to_numeric(
+                    df["flightThresholdRadiansSquared"], errors="coerce"
+                ).to_numpy(dtype=np.float64)
+                threshold = np.where(np.isfinite(thresholds) & (thresholds >= 0), thresholds, 0.01)
+            status = np.where(np.isfinite(variance), 1 + (variance > threshold), 0).astype(np.uint8)
+    else:
+        assert srad is not None
+        variance = _rolling_time_variance_rad2(srad, times, starts, ends, window_sec=1.0)
+        thr = float(variance_threshold) if variance_threshold is not None else 0.01
+        status = np.where(np.isfinite(variance), 1 + (variance > thr), 0).astype(np.uint8)
+
+    observed = np.add.reduceat(span * (status != 0), starts)
+    flying = np.add.reduceat(span * (status == 2), starts)
+    return np.divide(
+        flying,
+        duration,
+        out=np.full(len(starts), np.nan, dtype=np.float64),
+        where=(observed > 0) & (duration > 0),
+    )
+
+
 def _dilate_keep(seg_codes: np.ndarray, starts: np.ndarray, ends: np.ndarray,
                  time_s: np.ndarray, is_jump: np.ndarray, buf: float) -> np.ndarray:
     keep = np.ones(len(seg_codes), bool)
@@ -501,12 +631,34 @@ def _dilate_keep(seg_codes: np.ndarray, starts: np.ndarray, ends: np.ndarray,
     return keep
 
 
+def _active_space_xy(df: pd.DataFrame, coordinate_space: str = "arena") -> tuple[np.ndarray, np.ndarray]:
+    """Return active 2D coordinate vectors for ``arena``, ``sensor``, or ``altitude`` space."""
+
+    space = str(coordinate_space or "arena").strip().lower()
+    if space == "sensor" and "SensPosX" in df.columns and "SensPosY" in df.columns:
+        return (
+            pd.to_numeric(df["SensPosX"], errors="coerce").to_numpy(dtype=np.float64),
+            pd.to_numeric(df["SensPosY"], errors="coerce").to_numpy(dtype=np.float64),
+        )
+    if space == "altitude" and "GameObjectPosY" in df.columns:
+        return (
+            pd.to_numeric(df["GameObjectPosZ"], errors="coerce").to_numpy(dtype=np.float64),
+            pd.to_numeric(df["GameObjectPosY"], errors="coerce").to_numpy(dtype=np.float64),
+        )
+    return (
+        pd.to_numeric(df["GameObjectPosX"], errors="coerce").to_numpy(dtype=np.float64),
+        pd.to_numeric(df["GameObjectPosZ"], errors="coerce").to_numpy(dtype=np.float64),
+    )
+
+
 def apply_filters(
     df: pd.DataFrame,
     vel_threshold,
     min_disp,
     trim_samples,
     jump_buffer=0.1,
+    *,
+    coordinate_space: str = "arena",
 ) -> pd.DataFrame:
     """Apply the standard vectorized data-quality filters."""
 
@@ -525,10 +677,9 @@ def apply_filters(
 
     if min_disp is not None and min_disp > 0 and len(df):
         _, starts, ends = _segment_codes_and_bounds(df)
-        x = df["GameObjectPosX"].to_numpy()
-        z = df["GameObjectPosZ"].to_numpy()
+        x, z = _active_space_xy(df, coordinate_space)
         seg_disp = np.hypot(x[ends - 1] - x[starts], z[ends - 1] - z[starts])
-        row_keep = np.repeat(seg_disp >= float(min_disp), ends - starts)
+        row_keep = np.repeat(np.nan_to_num(seg_disp, nan=0.0) >= float(min_disp), ends - starts)
         df = df[row_keep]
         changed = True
 

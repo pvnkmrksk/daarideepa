@@ -20,19 +20,53 @@ table and every warm analytical product.
 with three responsibilities:
 
 1. serve the static application;
-2. run the existing Dash-free CSV/metadata/statistics package with the same
-   endpoint-safe 2-million-row retention policy; and
-3. dictionary-encode the retained table into one aligned typed binary payload.
+2. run the modular Dash-free CSV/metadata/statistics package
+   (`trajectory_dashboard/{ingest,retention,io,filters,grouping,roi,recipe}.py`)
+   with uncompressed-row-fair quotas and endpoint-safe `(L - 2)` proportional
+   2-million-row retention; and
+3. dictionary-encode the retained table into one aligned `DDPK v2.1` typed binary
+   payload (`native_dashboard/{dataset,binary_format,config_labels,browse}.py`),
+   serving raw uncompressed bytes on loopback and cached gzip over remote HTTP,
+   while releasing idle DataFrames from the in-memory cache.
 
-The payload stores row-varying values only at row granularity: X, Z, local time,
-smoothed/raw speed, body/movement heading, local tortuosity, and segment code.
-Trial, step, chronological replicate order, body/movement resultant R,
-source/category codes, and exact summaries are stored once per segment. Filter
-mini-histograms and robust segment-duration quantiles are stored once in the
-compact header. The generic raw-channel explorer is intentionally not part of
-the product.
+The `DDPK v2.1` payload stores row-varying values at row granularity: `x`, `z`,
+optional 3D flight altitude `y` (`GameObjectPosY` when non-flat), optional
+unwrapped sensor/treadmill `sensPosX`/`sensPosY`, local segment time, `float64`
+wall-clock `replayTime`, exact midpoint sample duration `rowDt`
+(`sum(rowDt[s:e]) == segmentDuration[seg]`), smoothed/raw speed, body/movement
+heading, `2.0 s` time-windowed local tortuosity, optional explicit or
+auto-derived Rekkefly `SensRotYRad` flight arrays (`flightStatus`,
+`flightVariance`, `flightVarianceSeconds`), and segment code. Trial, step,
+chronological replicate order, **pre-retention** `segmentOrientationR`,
+`segmentMovementR`, and `segmentSteeringVar` (`rad²`), `segmentEmptyRig`
+(`system_config.json` + motionless placeholder ID detection), core and dynamic
+MATREX category codes (`sex`, `comment`, `experimenter`, `stepName`,
+`loopIndex`, `swapSide`), folder-scoped ROI maps (`roisByFolderConfig` +
+`roiConflicts`), `telemetry`, and `suggestedUnits` are stored once per segment or
+in the header.
 
 ## Browser model
+
+The frontend is organized into zero-build ES and Worker modules behind stable
+entry facades (`/static/{app,worker,renderers,echarts_renderers,dashboard.css}`):
+
+- `static/worker/{table,filter_engine,spatial_builders,chart_builders,inference}.js`
+  owns the binary buffer off the main thread (`arena`, `sensor`, and `altitude`
+  coordinate spaces; `rowDt`-weighted occupancy/residence/polar/windows;
+  continuous chord–circle ROI entry and Amanatides–Woo grid traversal; capped
+  high-cardinality statistics; and `segmentTable` / `animalTable` exports);
+- `static/spatial/{palette_units,chrome_interaction,trajectory_gl,raster_flow,svg_export}.js`
+  renders WebGL2 trajectories, occupancy/transition rasters, Canvas flow
+  particles, and vector spatial `<svg>` exports;
+- `static/charts/{base,polar,heading,metrics,roi,histogram}.js` renders ECharts
+  6.1 analytical workspaces (`Panel × Side` target diagnostics, `0°`-centred
+  polar/heading sectors, click-to-inspect `daarideepa:select-segment` events,
+  and offscreen SVG chart staging); and
+- `static/ui/{store,url_recipe,source_browser,command_palette,controls_sidebar,inspector_table,playback,report_export}.js`
+  plus `@layer` / `@container` `static/css/{tokens,base,shell,sidebar,workspace,overlays}.css`
+  manage atomic dataset swaps, `/api/browse` navigation, the 3-tab scoped
+  sidebar, `Cmd+K` Command Palette, Pinned Trial Inspector, and composite `2×2`
+  PNG/SVG + offline HTML report exports.
 
 `worker.js` receives ownership of the binary buffer. It keeps the full retained
 table off the main thread and prepares narrow drawing products:
@@ -118,10 +152,14 @@ At the Python boundary, every timestamp is parsed once as UTC and stored as
 timezone-naive `datetime64[ns]`. This makes mixed Unity ISO strings (naive,
 `Z`, or explicit offsets) comparable without NumPy timezone warnings.
 Repeated export layouts can contain a root copy and a metadata-rich session
-copy of the same recording. Candidates sharing basename, exact size,
-nanosecond mtime, and sampled start/end digest are read once, preferring the
-copy beside JSON metadata. Counts report both discovered files and skipped
-copies.
+copy of the same recording. Candidates sharing basename, exact byte size, and a
+256 KB start/end BLAKE2b digest (intentionally excluding `st_mtime_ns` so exFAT
+and ZIP timezone-shifted copies deduplicate cleanly) are read once, preferring
+the copy beside JSON metadata and non-archive folders. Preflight also skips
+macOS `._*` AppleDouble files, `SimulatedData` / `BandData` / Thermo sidecar
+CSVs, and virtual `*Clone*` / `Grating Generator` stimulus CSVs before opening
+streams. Counts report discovered, duplicate, clone, sidecar, and unsupported
+files.
 
 ## Measured reference workload
 
@@ -313,9 +351,14 @@ metric and target distributions start at a p99 display zoom with the full
 observations still available. These display bounds never remove observations
 from inference. Unsupported CSV headers are checked before allocating the
 retention budget, and independent recordings with colliding basenames receive
-distinct source identities. Conflicting target geometry under the same short
-config name is rejected with folder/config details, rather than silently
-choosing one folder's targets.
+distinct relative `SourceFile` identities shared identically between
+`load_native_dataset` and `trajectory_dashboard.io.load_dataset`. Truly corrupt
+non-finite (`NaN`/`Inf`) target coordinates are rejected with an error, while
+multi-session parameter sweeps reusing one short config filename with different
+target coordinates across folders are preserved cleanly via folder-scoped
+`roisByFolderConfig` (`"<folder>::<config>"`) and `roiConflicts` without failing
+with HTTP 400. Ancestor `StreamingAssets/` directories are also scanned when
+session folders omit local scene JSON copies.
 
 Worker product caches retain one immutable entry per analytical view (plus a
 separate pooled polar entry) and copy outgoing typed arrays before transfer.

@@ -94,6 +94,7 @@ try:
     for route in (
         "/static/app.js",
         "/static/worker.js",
+        "/static/dashboard.css",
         "/static/live.js",
         "/static/live_dataset.js",
         "/static/live.css",
@@ -102,12 +103,46 @@ try:
         "/static/replay_model.js",
         "/static/renderers.js",
         "/static/echarts_renderers.js",
+        "/static/css/tokens.css",
+        "/static/css/base.css",
+        "/static/css/shell.css",
+        "/static/css/sidebar.css",
+        "/static/css/workspace.css",
+        "/static/css/overlays.css",
+        "/static/worker/table.js",
+        "/static/worker/filter_engine.js",
+        "/static/worker/spatial_builders.js",
+        "/static/worker/chart_builders.js",
+        "/static/worker/inference.js",
+        "/static/spatial/palette_units.js",
+        "/static/spatial/chrome_interaction.js",
+        "/static/spatial/trajectory_gl.js",
+        "/static/spatial/raster_flow.js",
+        "/static/spatial/svg_export.js",
+        "/static/charts/base.js",
+        "/static/charts/polar.js",
+        "/static/charts/heading.js",
+        "/static/charts/metrics.js",
+        "/static/charts/roi.js",
+        "/static/charts/histogram.js",
+        "/static/ui/store.js",
+        "/static/ui/url_recipe.js",
+        "/static/ui/source_browser.js",
+        "/static/ui/command_palette.js",
+        "/static/ui/controls_sidebar.js",
+        "/static/ui/inspector_table.js",
+        "/static/ui/playback.js",
+        "/static/ui/report_export.js",
         "/static/icons/pause.svg",
         "/static/icons/LICENSE.txt",
         "/static/vendor/echarts.min.js",
     ):
         with urlopen(base + route, timeout=5) as response:
             assert response.status == 200 and len(response.read()) > 100
+    with urlopen(base + "/api/browse?path=daarideepa:demo", timeout=5) as response:
+        assert response.status == 200
+        browse_payload = json.load(response)
+        assert browse_payload.get("ok") is True and len(browse_payload.get("entries", [])) >= 1
     with urlopen(base + "/api/live/stream", timeout=5) as response:
         assert response.readline() == b"event: snapshot\n"
         assert b"packaged-smoke" in response.readline()

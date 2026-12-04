@@ -1040,7 +1040,56 @@ def load_dataset(pattern: str) -> TrajectoryDataset:
     df = pd.concat(frames, ignore_index=True)
     concatenate_restarted_trials(df)
     df = sort_frame_for_segments(df)
-    # Drop internal empty-rig helper flags from public TrajectoryDataset.frame
+
+    from .filters import (
+        _segment_codes_and_bounds,
+        compute_pre_retention_kinematics,
+        compute_segment_flight_fraction,
+        compute_segment_stats,
+    )
+
+    stats = compute_segment_stats(df)
+    _, starts, ends = _segment_codes_and_bounds(df)
+    lens = ends - starts
+    kin = compute_pre_retention_kinematics(df, starts, ends)
+    first_rows = df.iloc[starts]
+    unconf = (
+        first_rows["_vr_unconfigured"].to_numpy(dtype=bool)
+        if "_vr_unconfigured" in first_rows
+        else np.zeros(len(starts), dtype=bool)
+    )
+    has_meta = (
+        first_rows["_has_fly_metadata"].to_numpy(dtype=bool)
+        if "_has_fly_metadata" in first_rows
+        else np.zeros(len(starts), dtype=bool)
+    )
+    is_ph = (
+        first_rows["_placeholder_id"].to_numpy(dtype=bool)
+        if "_placeholder_id" in first_rows
+        else np.zeros(len(starts), dtype=bool)
+    )
+    dist_vals = stats["distance_walked"].to_numpy(dtype=np.float64) if len(stats) else np.zeros(len(starts))
+    still = (
+        (dist_vals <= 1e-5)
+        & (kin["sensor_span"] <= 1e-5)
+        & (np.nan_to_num(kin["steering_var"], nan=0.0) <= 1e-6)
+    )
+    empty_rig = (unconf | (has_meta & is_ph & still)).astype(np.uint8)
+    flight_frac = compute_segment_flight_fraction(df, starts, ends)
+
+    df["_segment_empty_rig"] = np.repeat(empty_rig, lens)
+    df["_segment_steering_var"] = np.repeat(kin["steering_var"], lens)
+    if flight_frac is not None:
+        df["_flight_fraction"] = np.repeat(flight_frac.astype(np.float32), lens)
+    if len(stats) == len(starts):
+        stats["orientation_r"] = kin["orientation_r"]
+        stats["movement_r"] = kin["movement_r"]
+        stats["steering_var"] = kin["steering_var"]
+        stats["empty_rig"] = empty_rig
+        if flight_frac is not None:
+            stats["flight_fraction"] = flight_frac
+
+    # Drop internal empty-rig helper flags once _segment_empty_rig is materialized
     df.drop(columns=["_placeholder_id", "_has_fly_metadata", "_vr_unconfigured"], errors="ignore", inplace=True)
     for col in (
         "ConfigFile", "SceneName", "VR", "FlyID", "AnimalID", "SpeciesName",
@@ -1049,4 +1098,4 @@ def load_dataset(pattern: str) -> TrajectoryDataset:
     ):
         if col in df.columns:
             df[col] = df[col].astype("category")
-    return TrajectoryDataset(df, compute_segment_stats(df), metadata, pattern)
+    return TrajectoryDataset(df, stats, metadata, pattern)

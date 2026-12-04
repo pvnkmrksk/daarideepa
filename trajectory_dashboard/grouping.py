@@ -7,7 +7,16 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .filters import apply_filters, compute_segment_stats, filter_by_stat_range, jump_buffer_seconds
+from .filters import (
+    _active_space_xy,
+    _segment_codes_and_bounds,
+    apply_filters,
+    compute_pre_retention_kinematics,
+    compute_segment_flight_fraction,
+    compute_segment_stats,
+    filter_by_stat_range,
+    jump_buffer_seconds,
+)
 
 
 GROUP_BY_COLUMNS = {
@@ -16,14 +25,19 @@ GROUP_BY_COLUMNS = {
     "vr": "VR",
     "flyid": "FlyID",
     "fly": "FlyID",
+    "animal": "AnimalID",
     "file": "SourceFolder",
     "folder": "SourceFolder",
+    "source_file": "SourceFile",
     "sex": "Sex",
     "comment": "SessionComment",
     "experimenter": "ExperimenterName",
     "stepName": "StepName",
+    "step_name": "StepName",
     "loopIndex": "LoopIndex",
+    "loop_index": "LoopIndex",
     "swapSide": "SwapSide",
+    "swap_side": "SwapSide",
 }
 
 
@@ -69,6 +83,14 @@ class FilterSpec:
     fly_ids: tuple[str, ...] | None = None
     scenes: tuple[str, ...] | None = None
     folders: tuple[str, ...] | None = None
+    files: tuple[str, ...] | None = None
+    animals: tuple[str, ...] | None = None
+    sex: tuple[str, ...] | None = None
+    comment: tuple[str, ...] | None = None
+    experimenter: tuple[str, ...] | None = None
+    step_name: tuple[str, ...] | None = None
+    loop_index: tuple[str, ...] | None = None
+    swap_side: tuple[str, ...] | None = None
     trial_range: tuple[float | None, float | None] | None = None
     step_range: tuple[float | None, float | None] | None = None
     replicate_range: tuple[float | None, float | None] | None = None
@@ -78,6 +100,14 @@ class FilterSpec:
     velocity_range: tuple[float, float] | None = None
     displacement_range: tuple[float, float] | None = None
     distance_walked_range: tuple[float, float] | None = None
+    coordinate_space: str = "arena"
+    exclude_empty_rigs: bool = False
+    min_steering_var: float | None = None
+    flight_only: bool = False
+    min_flight_fraction: float | None = None
+    flight_variance_threshold: float | None = None
+    solo_segment: str | int | None = None
+    excluded_segments: tuple[str | int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +135,20 @@ def ordered_values(values, config_order: dict[str, int] | None = None, labeler=N
     )
 
 
+def _animal_key_series(df: pd.DataFrame) -> pd.Series:
+    fly = (
+        df["FlyID"].astype("string")
+        if "FlyID" in df.columns
+        else pd.Series("unknown", index=df.index, dtype="string")
+    )
+    vr = (
+        df["VR"].astype("string")
+        if "VR" in df.columns
+        else pd.Series("unknown", index=df.index, dtype="string")
+    )
+    return fly + "@" + vr
+
+
 def subset_frame(
     df: pd.DataFrame,
     configs=None,
@@ -115,14 +159,20 @@ def subset_frame(
     trial_range: tuple[float | None, float | None] | None = None,
     step_range: tuple[float | None, float | None] | None = None,
     replicate_range: tuple[float | None, float | None] | None = None,
+    *,
+    files=None,
+    animals=None,
+    sex=None,
+    comment=None,
+    experimenter=None,
+    step_name=None,
+    loop_index=None,
+    swap_side=None,
 ) -> pd.DataFrame:
     """Return rows matching optional metadata and complete-segment subsets.
 
-    `trial_range` is inclusive and uses the dataset's numeric `CurrentTrial`
-    column. `step_range` is inclusive and uses numeric `CurrentStep`; because
-    step is constant within `_seg_id`, this keeps or drops complete segments.
-    `replicate_range` uses the chronological 1-based `TrialIndex`, which is the
-    combined Trial/Step sequence order within each source file.
+    Passing ``None`` for a category selector leaves that dimension unconstrained;
+    passing an explicit empty sequence (``()`` or ``[]``) matches zero rows.
     """
 
     if df is None or len(df) == 0:
@@ -130,20 +180,47 @@ def subset_frame(
     trng = _normalise_range(trial_range)
     srng = _normalise_range(step_range)
     rrng = _normalise_range(replicate_range)
-    if (not any(_has_values(v) for v in (configs, vrs, fly_ids, scenes, folders))
-            and not trng and not srng and not rrng):
+    cat_pairs = (
+        ("ConfigFile", configs),
+        ("VR", vrs),
+        ("FlyID", fly_ids),
+        ("SceneName", scenes),
+        ("SourceFolder", folders),
+        ("SourceFile", files),
+        ("AnimalID", animals),
+        ("Sex", sex),
+        ("SessionComment", comment),
+        ("ExperimenterName", experimenter),
+        ("StepName", step_name),
+        ("LoopIndex", loop_index),
+        ("SwapSide", swap_side),
+    )
+    if (
+        all(values is None for _, values in cat_pairs)
+        and not trng
+        and not srng
+        and not rrng
+    ):
         return df
+
     mask = pd.Series(True, index=df.index)
-    if _has_values(configs):
-        mask &= df["ConfigFile"].isin(configs)
-    if _has_values(vrs):
-        mask &= df["VR"].isin(vrs)
-    if _has_values(fly_ids):
-        mask &= df["FlyID"].isin(fly_ids)
-    if _has_values(scenes):
-        mask &= df["SceneName"].isin(scenes)
-    if _has_values(folders):
-        mask &= df["SourceFolder"].isin(folders)
+    for col, values in cat_pairs:
+        if values is None:
+            continue
+        str_vals = [str(v) for v in values]
+        if len(str_vals) == 0:
+            return df.iloc[0:0].copy()
+        if col == "AnimalID":
+            animal_keys = _animal_key_series(df)
+            cond = animal_keys.isin(str_vals)
+            if "AnimalID" in df.columns:
+                cond = cond | df["AnimalID"].astype("string").isin(str_vals)
+            mask &= cond
+        elif col in df.columns:
+            mask &= df[col].astype("string").isin(str_vals)
+        elif "unknown" not in str_vals:
+            return df.iloc[0:0].copy()
+
     if trng:
         lo, hi = trng
         trial = pd.to_numeric(df["CurrentTrial"], errors="coerce")
@@ -172,6 +249,7 @@ def _filter_resultant_range(
     df: pd.DataFrame,
     value_range: tuple[float | None, float | None] | None,
     source: str,
+    coordinate_space: str = "arena",
 ) -> pd.DataFrame:
     value_range = _normalise_range(value_range)
     if not value_range or len(df) == 0:
@@ -179,29 +257,31 @@ def _filter_resultant_range(
     lo, hi = value_range
     if (lo is None or float(lo) <= 0) and (hi is None or float(hi) >= 1):
         return df
-    starts = df["_seg_id"].ne(df["_seg_id"].shift()).to_numpy()
-    if str(source).lower() == "movement":
-        x = pd.to_numeric(df["GameObjectPosX"], errors="coerce").to_numpy(dtype=float)
-        z = pd.to_numeric(df["GameObjectPosZ"], errors="coerce").to_numpy(dtype=float)
+    codes, starts, ends = _segment_codes_and_bounds(df)
+    lens = ends - starts
+    count = len(starts)
+    is_mov = str(source).lower() == "movement"
+    if is_mov:
+        x, z = _active_space_xy(df, coordinate_space)
         dx = np.empty(len(df), dtype=float); dz = np.empty(len(df), dtype=float)
         dx[0] = np.nan; dz[0] = np.nan
         dx[1:] = np.diff(x); dz[1:] = np.diff(z)
         dx[starts] = np.nan; dz[starts] = np.nan
-        angles = np.arctan2(dx, dz)
+        step_len = np.hypot(dx, dz)
+        valid = np.isfinite(step_len) & (step_len > 1e-9)
+        angles = np.where(valid, np.arctan2(dx, dz), np.nan)
     else:
-        angles = np.deg2rad(pd.to_numeric(
-            df["GameObjectRotY"], errors="coerce"
-        ).to_numpy(dtype=float))
-    codes = np.cumsum(starts) - 1
-    count = int(codes[-1]) + 1
-    valid = np.isfinite(angles)
+        rot_deg = pd.to_numeric(df["GameObjectRotY"], errors="coerce").to_numpy(dtype=float)
+        valid = np.isfinite(rot_deg)
+        angles = np.deg2rad(rot_deg)
+
     sine = np.bincount(codes[valid], weights=np.sin(angles[valid]), minlength=count)
     cosine = np.bincount(codes[valid], weights=np.cos(angles[valid]), minlength=count)
     samples = np.bincount(codes[valid], minlength=count)
-    resultant = np.zeros(count, dtype=float)
-    present = samples > 0
-    resultant[present] = np.hypot(sine[present], cosine[present]) / samples[present]
-    keep = np.ones(count, dtype=bool)
+    resultant = np.full(count, np.nan, dtype=float)
+    present = (lens >= 2) & (samples >= (1 if is_mov else 2))
+    resultant[present] = np.minimum(1.0, np.hypot(sine[present], cosine[present]) / samples[present])
+    keep = np.isfinite(resultant)
     if lo is not None:
         keep &= resultant >= float(lo)
     if hi is not None:
@@ -229,6 +309,38 @@ def _filter_local_time(
     return df[keep].copy()
 
 
+def _resolve_segment_ref_id(ref: str | int | None, ordered_seg_ids: list[str]) -> str | None:
+    if ref is None or ref == "":
+        return None
+    if isinstance(ref, bool):
+        return None
+    if isinstance(ref, int):
+        return ordered_seg_ids[ref] if 0 <= ref < len(ordered_seg_ids) else "__unmatched_ordinal__"
+    text = str(ref)
+    if text in ordered_seg_ids:
+        return text
+    try:
+        idx = int(text)
+        return ordered_seg_ids[idx] if 0 <= idx < len(ordered_seg_ids) else "__unmatched_ordinal__"
+    except ValueError:
+        return text
+
+
+def _space_displacement_and_distance(df: pd.DataFrame, coordinate_space: str) -> tuple[pd.Series, pd.Series]:
+    _, starts, ends = _segment_codes_and_bounds(df)
+    seg_labels = df["_seg_id"].iloc[starts].astype(str).to_numpy()
+    x, z = _active_space_xy(df, coordinate_space)
+    disp = np.hypot(x[ends - 1] - x[starts], z[ends - 1] - z[starts])
+    disp[~np.isfinite(disp)] = 0.0
+    step = np.zeros(len(df), dtype=np.float64)
+    if len(df) > 1:
+        step[1:] = np.hypot(np.diff(x), np.diff(z))
+    step[starts] = 0.0
+    step[~np.isfinite(step)] = 0.0
+    dist = np.add.reduceat(step, starts)
+    return pd.Series(disp, index=seg_labels), pd.Series(dist, index=seg_labels)
+
+
 def filter_frame(
     df: pd.DataFrame,
     spec: FilterSpec,
@@ -240,6 +352,20 @@ def filter_frame(
     if df is None or len(df) == 0:
         return FilterResult(None, None, None)
 
+    # Resolve positional solo/excluded segment ordinals against full dataset order before subsetting.
+    solo_seg_id: str | None = None
+    excl_seg_ids: set[str] = set()
+    if spec.solo_segment is not None or spec.excluded_segments:
+        _, full_starts, _ = _segment_codes_and_bounds(df)
+        ordered_seg_ids = df["_seg_id"].iloc[full_starts].astype(str).tolist()
+        if spec.solo_segment is not None:
+            solo_seg_id = _resolve_segment_ref_id(spec.solo_segment, ordered_seg_ids)
+        if spec.excluded_segments:
+            for item in spec.excluded_segments:
+                resolved = _resolve_segment_ref_id(item, ordered_seg_ids)
+                if resolved is not None:
+                    excl_seg_ids.add(resolved)
+
     subset = subset_frame(
         df,
         configs=spec.configs,
@@ -247,6 +373,14 @@ def filter_frame(
         fly_ids=spec.fly_ids,
         scenes=spec.scenes,
         folders=spec.folders,
+        files=spec.files,
+        animals=spec.animals,
+        sex=spec.sex,
+        comment=spec.comment,
+        experimenter=spec.experimenter,
+        step_name=spec.step_name,
+        loop_index=spec.loop_index,
+        swap_side=spec.swap_side,
         trial_range=spec.trial_range,
         step_range=spec.step_range,
         replicate_range=spec.replicate_range,
@@ -254,29 +388,88 @@ def filter_frame(
     if len(subset) == 0:
         return FilterResult(subset, subset, None)
 
+    has_seg_gate = False
+    if spec.exclude_empty_rigs and "_segment_empty_rig" in subset.columns:
+        subset = subset[subset["_segment_empty_rig"].to_numpy(dtype=np.uint8) == 0].copy()
+        has_seg_gate = True
+    if len(subset) and excl_seg_ids:
+        subset = subset[~subset["_seg_id"].astype("string").isin(excl_seg_ids)].copy()
+        has_seg_gate = True
+    if len(subset) and solo_seg_id is not None:
+        subset = subset[subset["_seg_id"].astype("string") == solo_seg_id].copy()
+        has_seg_gate = True
+    if len(subset) == 0:
+        return FilterResult(subset, subset, None)
+
+    if _positive(spec.min_steering_var):
+        thr = float(spec.min_steering_var)
+        if "_segment_steering_var" in subset.columns:
+            svar = pd.to_numeric(subset["_segment_steering_var"], errors="coerce").to_numpy(dtype=np.float64)
+            subset = subset[np.isfinite(svar) & (svar >= thr)].copy()
+        else:
+            codes_s, starts_s, ends_s = _segment_codes_and_bounds(subset)
+            kin_s = compute_pre_retention_kinematics(subset, starts_s, ends_s)
+            keep_seg = np.isfinite(kin_s["steering_var"]) & (kin_s["steering_var"] >= thr)
+            subset = subset[keep_seg[codes_s]].copy()
+        has_seg_gate = True
+        if len(subset) == 0:
+            return FilterResult(subset, subset, None)
+
+    if spec.flight_only or spec.min_flight_fraction is not None:
+        min_frac = float(spec.min_flight_fraction) if spec.min_flight_fraction is not None else 0.8
+        codes_f, starts_f, ends_f = _segment_codes_and_bounds(subset)
+        if spec.flight_variance_threshold is not None or "_flight_fraction" not in subset.columns:
+            fracs = compute_segment_flight_fraction(
+                subset, starts_f, ends_f, variance_threshold=spec.flight_variance_threshold
+            )
+            if fracs is not None:
+                keep_seg = np.isfinite(fracs) & ((fracs + 1e-7) >= min_frac)
+                subset = subset[keep_seg[codes_f]].copy()
+                has_seg_gate = True
+        else:
+            row_frac = pd.to_numeric(subset["_flight_fraction"], errors="coerce").to_numpy(dtype=np.float64)
+            subset = subset[np.isfinite(row_frac) & ((row_frac + 1e-7) >= min_frac)].copy()
+            has_seg_gate = True
+        if len(subset) == 0:
+            return FilterResult(subset, subset, None)
+
     subset_stats = None
     if stats is not None and len(stats):
         visible_ids = pd.Index(subset["_seg_id"].astype(str).unique())
         subset_stats = stats[stats["seg_id"].astype(str).isin(visible_ids)].copy()
+
+    coord_space = str(spec.coordinate_space or "arena").strip().lower()
+    space_disp_series = None
+    space_dist_series = None
+    if coord_space in ("sensor", "altitude") and (spec.displacement_range or spec.distance_walked_range):
+        space_disp_series, space_dist_series = _space_displacement_and_distance(subset, coord_space)
+
     has_range = bool(
-        spec.displacement_range or spec.distance_walked_range
+        has_seg_gate or spec.displacement_range or spec.distance_walked_range
         or spec.velocity_range)
     if spec.displacement_range:
-        subset_stats = subset_stats if subset_stats is not None else compute_segment_stats(subset)
         lo, hi = spec.displacement_range
-        subset = filter_by_stat_range(subset, subset_stats, "displacement", lo, hi)
-    if spec.distance_walked_range:
-        subset_stats = subset_stats if subset_stats is not None else compute_segment_stats(subset)
+        if space_disp_series is not None:
+            keep_ids = space_disp_series[(space_disp_series >= lo) & (space_disp_series <= hi)].index
+            subset = subset[subset["_seg_id"].astype(str).isin(keep_ids)].copy()
+        else:
+            subset_stats = subset_stats if subset_stats is not None else compute_segment_stats(subset)
+            subset = filter_by_stat_range(subset, subset_stats, "displacement", lo, hi)
+    if spec.distance_walked_range and len(subset):
         lo, hi = spec.distance_walked_range
-        subset = filter_by_stat_range(
-            subset, subset_stats, "distance_walked", lo, hi)
-    if spec.velocity_range:
+        if space_dist_series is not None:
+            keep_ids = space_dist_series[(space_dist_series >= lo) & (space_dist_series <= hi)].index
+            subset = subset[subset["_seg_id"].astype(str).isin(keep_ids)].copy()
+        else:
+            subset_stats = subset_stats if subset_stats is not None else compute_segment_stats(subset)
+            subset = filter_by_stat_range(subset, subset_stats, "distance_walked", lo, hi)
+    if spec.velocity_range and len(subset):
         subset_stats = subset_stats if subset_stats is not None else compute_segment_stats(subset)
         lo, hi = spec.velocity_range
         subset = filter_by_stat_range(subset, subset_stats, "peak_velocity", lo, hi)
-    if spec.resultant_range:
+    if spec.resultant_range and len(subset):
         subset = _filter_resultant_range(
-            subset, spec.resultant_range, spec.resultant_source
+            subset, spec.resultant_range, spec.resultant_source, coord_space
         )
         has_range = True
     if has_range:
@@ -287,23 +480,26 @@ def filter_frame(
             ].copy()
         elif len(subset):
             subset_stats = compute_segment_stats(subset)
+        else:
+            subset_stats = None
     elif compute_stats and subset_stats is None:
         subset_stats = compute_segment_stats(subset)
     elif not compute_stats:
         subset_stats = None
 
-    if spec.local_time_range:
+    if spec.local_time_range and len(subset):
         subset = _filter_local_time(subset, spec.local_time_range)
         if compute_stats:
             subset_stats = compute_segment_stats(subset) if len(subset) else None
 
-    if _positive(spec.vel_threshold) or _positive(spec.min_displacement) or _positive(spec.edge_trim_samples):
+    if len(subset) and (_positive(spec.vel_threshold) or _positive(spec.min_displacement) or _positive(spec.edge_trim_samples)):
         filtered = apply_filters(
             subset,
             spec.vel_threshold,
             spec.min_displacement,
             spec.edge_trim_samples,
             jump_buffer_seconds(spec.jump_buffer_ms),
+            coordinate_space=coord_space,
         )
     else:
         filtered = subset
@@ -328,6 +524,12 @@ def group_frames(
         return {"All Data": df}
     if pool_mode == "pooled" or group_by == "all":
         return {"All Data": df}
+    if group_by == "animal":
+        keys = _animal_key_series(df)
+        return {
+            str(key): frame
+            for key, frame in df.groupby(keys, sort=False, observed=True)
+        }
     column = GROUP_BY_COLUMNS.get(group_by, "ConfigFile")
     if column not in df.columns:
         return {"All Data": df}

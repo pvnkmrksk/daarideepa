@@ -675,6 +675,173 @@ def test_walking_deg2rad_sens_rot_does_not_hallucinate_flight_or_wraparound_vari
     fh, fb = _unpack_header(fly_ds.binary)
     assert fh["flight"]["recorded"] is True
     assert fh["flight"]["variance"] is True
+    assert fh["telemetry"]["hasAltitudeY"] is False  # flat Y == 300.0 -> not 3D altitude space!
     fly_frac = float(_unpack_array(fly_ds.binary, fh, fb, "segmentFlightFraction")[0])
     assert fly_frac > 0.8
+
+
+def test_recipe_and_url_full_parity_empty_selection_gates_and_sensor_space(tmp_path):
+    from urllib.parse import quote
+    from trajectory_dashboard.recipe import recipe_from_url
+
+    sdir = tmp_path / "optomotor_session"
+    sdir.mkdir()
+    (sdir / "20260628_ControlScene_system_config.json").write_text(json.dumps({
+        "configs": [{"vrId": "VR1"}, {"vrId": "VR2"}],
+    }))
+    (sdir / "20260628_FlyMetaData.json").write_text(json.dumps({
+        "ExperimenterName": "Dr. Rao",
+        "Comments": "id3 light pano, original position",
+        "Flies": [
+            {"VR": "VR1", "FlyID": "mormon-1", "Sex": "Female"},
+            {"VR": "VR2", "FlyID": "mormon-2", "Sex": "Male"},
+            {"VR": "VR3", "FlyID": "0", "Sex": "Female"},
+        ],
+    }))
+
+    # VR1: open-loop treadmill run (GameObjectPos == 0, SensPos moves 15 units, active yaw sway)
+    pd.DataFrame({
+        "Current Time": [pd.Timestamp("2026-06-28T10:00:00") + pd.Timedelta(milliseconds=i * 100) for i in range(20)],
+        "VR": ["VR1"] * 20,
+        "ConfigFile": ["Optomotor_A.json"] * 20,
+        "CurrentTrial": [0] * 10 + [1] * 10,
+        "CurrentStep": [0] * 20,
+        "GameObjectPosX": [0.0] * 20,
+        "GameObjectPosY": [1.0] * 20,  # flat eye height -> hasAltitudeY must stay False
+        "GameObjectPosZ": [0.0] * 20,
+        "GameObjectRotY": [float((i * 25) % 360) for i in range(20)],
+        "SensPosX": [float(i) * 0.8 for i in range(20)],
+        "SensPosY": [float(i) * 0.6 for i in range(20)],
+        "stepName": ["habituation"] * 10 + ["stimulus"] * 10,
+        "loopIndex": [1] * 10 + [2] * 10,
+        "blackSideAtTrialStart": ["left"] * 10 + ["right"] * 10,
+    }).to_csv(sdir / "20260628_Optomotor_VR1_.csv", index=False)
+
+    # VR2: tethered stationary segment with zero steering variance
+    pd.DataFrame({
+        "Current Time": ["2026-06-28T10:00:00", "2026-06-28T10:00:01", "2026-06-28T10:00:02"],
+        "VR": ["VR2", "VR2", "VR2"],
+        "ConfigFile": ["Optomotor_B.json"] * 3,
+        "CurrentTrial": [0, 0, 0],
+        "CurrentStep": [0, 0, 0],
+        "GameObjectPosX": [0.0, 0.0, 0.0],
+        "GameObjectPosY": [1.0, 1.0, 1.0],
+        "GameObjectPosZ": [0.0, 0.0, 0.0],
+        "GameObjectRotY": [45.0, 45.0, 45.0],
+        "SensPosX": [0.0, 0.0, 0.0],
+        "SensPosY": [0.0, 0.0, 0.0],
+        "stepName": ["stimulus"] * 3,
+        "loopIndex": [1] * 3,
+        "blackSideAtTrialStart": ["left"] * 3,
+    }).to_csv(sdir / "20260628_Optomotor_VR2_.csv", index=False)
+
+    # VR3: unconfigured empty rig (VR3 not in system_config.json)
+    pd.DataFrame({
+        "Current Time": ["2026-06-28T10:00:00", "2026-06-28T10:00:01"],
+        "VR": ["VR3", "VR3"],
+        "ConfigFile": ["Optomotor_A.json"] * 2,
+        "CurrentTrial": [0, 0],
+        "CurrentStep": [0, 0],
+        "GameObjectPosX": [0.0, 0.0],
+        "GameObjectPosZ": [0.0, 0.0],
+    }).to_csv(sdir / "20260628_Optomotor_VR3_.csv", index=False)
+
+    nds = nd_dataset.load_native_dataset(str(sdir))
+    assert nds.header["telemetry"]["hasAltitudeY"] is False
+    assert nds.header["telemetry"]["hasSensorPos"] is True
+    assert nds.header["telemetry"]["hasEmptyRigs"] is True
+
+    # 1. Explicit "None" selection ([] in filtersByLabel or [-1] in filters) -> 0 rows!
+    none_label_view = load_view_recipe({
+        "schema": "daari-deepa-view/v1",
+        "source": str(sdir),
+        "filtersByLabel": {"config": []},
+        "state": {"groupBy": "config", "filters": {}},
+    })
+    assert none_label_view.filter_spec.configs == ()
+    assert len(none_label_view.filter_result.filtered) == 0
+
+    none_code_view = load_view_recipe({
+        "schema": "daari-deepa-view/v1",
+        "source": str(sdir),
+        "state": {"groupBy": "config", "filters": {"config": [-1]}},
+    })
+    assert none_code_view.filter_spec.configs == ()
+    assert len(none_code_view.filter_result.filtered) == 0
+
+    # 2. Default excludeEmptyRigs=True drops unconfigured VR3 (keeps 3 of 4 segments); False keeps all 4
+    default_view = load_view_recipe({
+        "schema": "daari-deepa-view/v1",
+        "source": str(sdir),
+        "state": {"groupBy": "animal", "filters": {}},
+    })
+    assert default_view.filter_spec.exclude_empty_rigs is True
+    assert default_view.filter_result.filtered["_seg_id"].nunique() == 3
+    assert set(default_view.groups.keys()) == {"mormon-1@VR1", "mormon-2@VR2"}
+
+    all_rigs_view = load_view_recipe({
+        "schema": "daari-deepa-view/v1",
+        "source": str(sdir),
+        "state": {"groupBy": "vr", "excludeEmptyRigs": False, "filters": {}},
+    })
+    assert all_rigs_view.filter_result.filtered["_seg_id"].nunique() == 4
+
+    # 3. Dynamic MATREX category filters (sex, comment, stepName, loopIndex, swapSide) + minSteeringVar + sensor minDisplacement
+    sensor_view = load_view_recipe({
+        "schema": "daari-deepa-view/v1",
+        "source": str(sdir),
+        "filtersByLabel": {
+            "sex": ["Female"],
+            "comment": ["id3 light pano, original position"],
+            "stepName": ["stimulus"],
+            "loopIndex": ["2"],
+            "swapSide": ["right"],
+        },
+        "state": {
+            "groupBy": "stepName",
+            "coordinateSpace": "sensor",
+            "minSteeringVar": 0.05,
+            "minDisplacement": 5.0,  # 0 in arena space, ~9.0 in sensor space!
+        },
+    })
+    assert sensor_view.filter_result.filtered["_seg_id"].nunique() == 1
+    assert list(sensor_view.groups.keys()) == ["stimulus"]
+
+    # 4. URL query parsing for coord, solo, excl, and quality JSON
+    quality_q = quote(json.dumps({"minSteeringVar": 0.05, "excludeEmptyRigs": True}))
+    url = (
+        f"http://127.0.0.1:8060/?source={quote(str(sdir))}"
+        f"&group=file&coord=sensor&solo=1&excl=%5B0%5D&quality={quality_q}"
+    )
+    parsed = recipe_from_url(url)
+    assert parsed.state["coordinateSpace"] == "sensor"
+    assert parsed.state["soloSegment"] == 1
+    assert parsed.state["excludedSegments"] == [0]
+    url_view = load_view_recipe(url)
+    assert url_view.filter_result.filtered["_seg_id"].nunique() == 1
+    assert list(url_view.filter_result.filtered["_seg_id"].unique()) == [nds.header["segmentIds"][1]]
+
+
+def test_smoke_routes_and_ci_spec_path_are_valid():
+    repo_root = Path(__file__).resolve().parents[1]
+    wf_text = (repo_root / ".github" / "workflows" / "native-build.yml").read_text(encoding="utf-8")
+    assert "'daarideepa.spec'" in wf_text
+    assert "'daari-deepa.spec'" not in wf_text
+
+    client = create_native_app().test_client()
+    for route in (
+        "/static/dashboard.css",
+        "/static/css/shell.css",
+        "/static/worker/table.js",
+        "/static/worker/filter_engine.js",
+        "/static/spatial/trajectory_gl.js",
+        "/static/charts/roi.js",
+        "/static/ui/store.js",
+        "/static/ui/url_recipe.js",
+        "/api/browse?path=daarideepa:demo",
+    ):
+        resp = client.get(route)
+        assert resp.status_code == 200, f"Route failed: {route}"
+        assert len(resp.data) > 100
+
 

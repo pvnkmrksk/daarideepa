@@ -8,14 +8,15 @@
 > `trajectory_dashboard/` as source of truth unless explicitly asked to sync the
 > copy.
 
-> **Browser-native rebuild on `codex/browser-native-dashboard`.**
-> `native_app.py` is a second, Plotly-free application that reuses the package
-> analysis model, sends one typed binary table to a Web Worker, and renders with
-> WebGL2/Canvas. Its design, benchmarks, and honest parity matrix live in
+> **Browser-native dashboard (`native_app.py` + `native_dashboard/`).**
+> `native_app.py` is the primary, Plotly-free application that reuses the shared
+> `trajectory_dashboard/` pipeline, packs one aligned `DDPK v2.1` typed binary
+> table for a modular Web Worker, and renders with WebGL2, Canvas, and ECharts.
+> Its design, module map, benchmarks, and parity matrix live in
 > [NATIVE_ARCHITECTURE.md](NATIVE_ARCHITECTURE.md); scientific versus legacy-
 > framework requirements live in
 > [NATIVE_REBUILD_REQUIREMENTS.md](NATIVE_REBUILD_REQUIREMENTS.md). The Dash app
-> remains the reference for the compatibility rows in that matrix.
+> (`app.py`) remains runnable as the legacy reference implementation.
 
 ---
 
@@ -72,9 +73,12 @@ Plotly.
   `CurrentTrial`/`CurrentStep` values and keep complete `_seg_id` segments.
 - **Velocity is in raw position-units per second, NOT cm/s.** The trajectory
   colour, native velocity histogram, and per-segment peak/median statistics all
-  use the same 10-frame within-segment smoothed series after reset-spikes above
-  the 99.5th percentile are removed. The peak-range UI is displayed through the
-  99th percentile, with optional unbounded exact inputs.
+  use the same 10-frame within-segment prefix-sum smoothed series after
+  physical/MAD-gated coordinate-reset spikes (`v > max(p99.5, median_moving + 12 * MAD)`)
+  are removed so clean sprint peaks are preserved. Local path tortuosity uses a
+  frame-rate-independent `2.0 s` sliding time window (`NaN` when stationary or
+  1-sample, never `1.0`). The peak-range UI is displayed through the 99th
+  percentile, with optional unbounded exact inputs.
 
 ---
 
