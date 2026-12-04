@@ -1,0 +1,334 @@
+import {
+  ALL_CATEGORY_KEYS, CATEGORY_LABELS, escapeHtml,
+} from "/static/ui/store.js";
+import {loadRecentSources} from "/static/ui/source_browser.js";
+
+function fuzzyScore(query, candidate) {
+  if (!query) return 1;
+  const q = query.toLowerCase();
+  const c = String(candidate || "").toLowerCase();
+  if (!c) return 0;
+  if (c === q) return 200;
+  if (c.startsWith(q)) return 140 - Math.min(40, c.length - q.length);
+  const wordIdx = c.indexOf(` ${q}`);
+  if (wordIdx >= 0) return 115 - Math.min(30, wordIdx);
+  const subIdx = c.indexOf(q);
+  if (subIdx >= 0) return 90 - Math.min(35, subIdx);
+  let qi = 0;
+  let gaps = 0;
+  for (let ci = 0; ci < c.length && qi < q.length; ci += 1) {
+    if (c[ci] === q[qi]) qi += 1;
+    else if (qi > 0) gaps += 1;
+  }
+  return qi === q.length ? Math.max(10, 60 - gaps) : 0;
+}
+
+/**
+ * Mounts the Cmd+K / Ctrl+K / '/' fuzzy command palette and '?' shortcuts modal.
+ */
+export function mountCommandPalette(ctx) {
+  const {
+    byId, uiStore, getDatasetHeader, getDisplayNames, setDashboardView,
+    loadDataset, toggleSidebar, setSidebarTab, resetView, toggleCleanMode,
+    toggleCurtain, toggleMirrorPool, clearSubsetOverrides, soloAnimalByIndex,
+    downloadActivePlot, downloadActiveSvg, exportNativeReport, openSourceBrowser,
+  } = ctx;
+
+  const cmdkModal = byId("cmdk-modal");
+  const cmdkInput = byId("cmdk-input");
+  const cmdkList = byId("cmdk-list");
+  const shortcutsModal = byId("shortcuts-modal");
+
+  let activeItems = [];
+  let selectedIndex = 0;
+
+  function buildCommands() {
+    const items = [];
+    const header = getDatasetHeader();
+    const displayNames = getDisplayNames() || {};
+
+    // 1. Workspaces
+    const workspaces = [
+      ["trajectory", "Explore · Spatial workspace", "1"],
+      ["roi", "Targets · First choice & ROI outcomes", "2"],
+      ["windows", "Windows · Paired spatial regions A & B", "3"],
+      ["heading", "Heading · Signed angle over local time", "4"],
+      ["metrics", "Metrics · Distance, displacement, speed, tortuosity", "5"],
+      ["statistics", "Statistics · Kruskal–Wallis, Rayleigh & summary table", "6"],
+      ["diagnostics", "Diagnostics · Load-time velocity & displacement", "7"],
+    ];
+    for (const [view, label, key] of workspaces) {
+      items.push({group: "Workspaces", label, hint: key, run: () => setDashboardView(view)});
+    }
+
+    // 2. Spatial layers
+    const layers = [
+      ["trajectory", "Layer: Paths (WebGL2 trajectories)", "Explore"],
+      ["occupancy", "Layer: Occupancy heatmap", "Explore"],
+      ["direction", "Layer: Local flow & direction field", "Explore"],
+      ["polar", "Layer: Polar trial/animal resultants", "Explore"],
+      ["transitions", "Layer: Cell-entry transition probability", "Explore"],
+      ["compare", "Layer: 2×2 Linked spatial overview", "Explore"],
+    ];
+    for (const [lens, label, hint] of layers) {
+      items.push({group: "Spatial layers", label, hint, run: () => setDashboardView(lens)});
+    }
+
+    // 3. Coordinate space (when telemetry available)
+    const coordSelect = byId("coordinate-space");
+    if (coordSelect) {
+      for (const opt of coordSelect.options) {
+        if (opt.hidden || opt.disabled) continue;
+        items.push({
+          group: "Coordinate space",
+          label: `Coordinates: ${opt.textContent}`,
+          hint: coordSelect.value === opt.value ? "Active" : "",
+          run: () => {
+            coordSelect.value = opt.value;
+            coordSelect.dispatchEvent(new Event("change", {bubbles: true}));
+          },
+        });
+      }
+    }
+
+    // 4. Quick actions
+    items.push(
+      {group: "Quick actions", label: "Load built-in sample dataset", hint: "Demo", run: () => loadDataset("daarideepa:demo")},
+      {group: "Quick actions", label: "Browse experiment folders…", hint: "Source", run: () => openSourceBrowser()},
+      {group: "Quick actions", label: "Toggle Controls sidebar", hint: "F", run: () => toggleSidebar()},
+      {group: "Quick actions", label: "Sidebar: Subset & Split tab", hint: "Tab 1", run: () => setSidebarTab("subset", true)},
+      {group: "Quick actions", label: "Sidebar: Filters & Gates tab", hint: "Tab 2", run: () => setSidebarTab("filters", true)},
+      {group: "Quick actions", label: "Sidebar: Style & Recipe tab", hint: "Tab 3", run: () => setSidebarTab("style", true)},
+      {group: "Quick actions", label: "Reset spatial pan & zoom", hint: "R", run: () => resetView()},
+      {group: "Quick actions", label: "Toggle Clean presentation view", hint: "C", run: () => toggleCleanMode()},
+      {group: "Quick actions", label: "Toggle Curtain ring observer", hint: "O", run: () => toggleCurtain()},
+      {group: "Quick actions", label: "Toggle Mirror pair pooling", hint: "M", run: () => toggleMirrorPool()},
+      {group: "Quick actions", label: "Export talk-ready PNG figure", hint: "PNG", run: () => downloadActivePlot()},
+      {group: "Quick actions", label: "Export vector SVG figure", hint: "SVG", run: () => downloadActiveSvg()},
+      {group: "Quick actions", label: "Export self-contained HTML report", hint: "HTML", run: () => exportNativeReport()},
+    );
+
+    if (uiStore.soloSegment != null || uiStore.excludedSegments.size > 0) {
+      items.push({
+        group: "Quick actions",
+        label: "Clear solo / excluded trial overrides",
+        hint: "Reset subset",
+        run: () => clearSubsetOverrides(),
+      });
+    }
+
+    // 5. Split panels by axis
+    if (header) {
+      for (const key of ALL_CATEGORY_KEYS) {
+        if (!Array.isArray(header.categories?.[key]) || !header.categories[key].length) continue;
+        items.push({
+          group: "Panel split",
+          label: `Split panels by ${CATEGORY_LABELS[key] || key}`,
+          hint: `${header.categories[key].length}`,
+          run: () => {
+            const sel = byId("group-by");
+            if (sel) {
+              sel.value = key;
+              sel.dispatchEvent(new Event("change", {bubbles: true}));
+            }
+          },
+        });
+      }
+      items.push({
+        group: "Panel split",
+        label: "Pool all data into 1 panel",
+        hint: "Pooled",
+        run: () => {
+          const sel = byId("group-by");
+          if (sel) {
+            sel.value = "all";
+            sel.dispatchEvent(new Event("change", {bubbles: true}));
+          }
+        },
+      });
+    }
+
+    // 6. Sibling folders
+    for (const sib of uiStore.siblings || []) {
+      items.push({
+        group: "Sibling sessions",
+        label: `Load sibling: ${sib.name}`,
+        hint: sib.csvCount ? `${sib.csvCount} CSVs` : "Folder",
+        run: () => loadDataset(sib.path),
+      });
+    }
+
+    // 7. Recent sources
+    for (const rec of loadRecentSources()) {
+      items.push({
+        group: "Recent sources",
+        label: `Load recent: ${rec}`,
+        hint: "History",
+        run: () => loadDataset(rec),
+      });
+    }
+
+    // 8. Animals & Treatments quick solo/filter
+    if (header?.categories?.animal) {
+      header.categories.animal.slice(0, 48).forEach((name, idx) => {
+        items.push({
+          group: "Animals",
+          label: `Solo animal: ${name}`,
+          hint: "Visibility",
+          run: () => soloAnimalByIndex(idx),
+        });
+      });
+    }
+
+    if (header?.categories?.config) {
+      header.categories.config.slice(0, 40).forEach((raw, idx) => {
+        const shown = displayNames.config?.[idx] || raw;
+        items.push({
+          group: "Treatments",
+          label: `Isolate treatment: ${shown}`,
+          hint: raw !== shown ? raw : "Filter",
+          run: () => {
+            const boxes = [...(byId("filter-config")?.querySelectorAll('input[type="checkbox"][data-code]') || [])];
+            for (const box of boxes) box.checked = Number(box.value) === idx;
+            byId("filter-config")?.dispatchEvent(new Event("change", {bubbles: true}));
+          },
+        });
+      });
+    }
+
+    return items;
+  }
+
+  function renderList() {
+    if (!cmdkList) return;
+    const query = (cmdkInput?.value || "").trim();
+    const all = buildCommands();
+    const scored = all
+      .map(item => ({item, score: Math.max(fuzzyScore(query, item.label), fuzzyScore(query, `${item.group} ${item.hint}`))}))
+      .filter(entry => entry.score > 0);
+    if (query) scored.sort((a, b) => b.score - a.score);
+
+    activeItems = scored.slice(0, 40).map(entry => entry.item);
+    selectedIndex = Math.max(0, Math.min(activeItems.length - 1, selectedIndex));
+
+    cmdkList.replaceChildren();
+    if (!activeItems.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-control";
+      empty.style.padding = "14px";
+      empty.textContent = "No matching commands, folders, treatments, or animals.";
+      cmdkList.appendChild(empty);
+      return;
+    }
+
+    let lastGroup = "";
+    activeItems.forEach((item, index) => {
+      if (!query && item.group !== lastGroup) {
+        lastGroup = item.group;
+        const heading = document.createElement("div");
+        heading.className = "cmdk-group-label";
+        heading.textContent = item.group;
+        cmdkList.appendChild(heading);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `cmdk-item${index === selectedIndex ? " selected" : ""}`;
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(index === selectedIndex));
+      btn.innerHTML = `<span>${escapeHtml(item.label)}</span><small>${escapeHtml(item.hint || item.group)}</small>`;
+      btn.addEventListener("mouseenter", () => {
+        selectedIndex = index;
+        for (const [i, node] of [...cmdkList.querySelectorAll(".cmdk-item")].entries()) {
+          node.classList.toggle("selected", i === selectedIndex);
+        }
+      });
+      btn.addEventListener("click", () => {
+        closeCmdk();
+        item.run();
+      });
+      cmdkList.appendChild(btn);
+    });
+  }
+
+  function openCmdk() {
+    if (!cmdkModal) return;
+    closeShortcuts();
+    cmdkModal.hidden = false;
+    if (cmdkInput) cmdkInput.value = "";
+    selectedIndex = 0;
+    renderList();
+    requestAnimationFrame(() => cmdkInput?.focus());
+  }
+
+  function closeCmdk() {
+    if (cmdkModal) cmdkModal.hidden = true;
+  }
+
+  function openShortcuts() {
+    if (!shortcutsModal) return;
+    closeCmdk();
+    shortcutsModal.hidden = false;
+  }
+
+  function closeShortcuts() {
+    if (shortcutsModal) shortcutsModal.hidden = true;
+  }
+
+  cmdkInput?.addEventListener("input", () => {
+    selectedIndex = 0;
+    renderList();
+  });
+
+  cmdkInput?.addEventListener("keydown", event => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (activeItems.length) {
+        selectedIndex = (selectedIndex + 1) % activeItems.length;
+        renderList();
+        cmdkList?.querySelector(".cmdk-item.selected")?.scrollIntoView({block: "nearest"});
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (activeItems.length) {
+        selectedIndex = (selectedIndex - 1 + activeItems.length) % activeItems.length;
+        renderList();
+        cmdkList?.querySelector(".cmdk-item.selected")?.scrollIntoView({block: "nearest"});
+      }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const chosen = activeItems[selectedIndex];
+      if (chosen) {
+        closeCmdk();
+        chosen.run();
+      }
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeCmdk();
+    }
+  });
+
+  cmdkModal?.addEventListener("click", event => {
+    if (event.target === cmdkModal) closeCmdk();
+  });
+
+  shortcutsModal?.addEventListener("click", event => {
+    if (event.target === shortcutsModal) closeShortcuts();
+  });
+
+  byId("shortcuts-close")?.addEventListener("click", closeShortcuts);
+  byId("cmdk-button")?.addEventListener("click", openCmdk);
+  byId("welcome-cmdk-btn")?.addEventListener("click", openCmdk);
+  byId("shortcut-help-button")?.addEventListener("click", () => {
+    if (shortcutsModal?.hidden) openShortcuts();
+    else closeShortcuts();
+  });
+
+  return {
+    openCmdk,
+    closeCmdk,
+    isCmdkOpen: () => Boolean(cmdkModal && !cmdkModal.hidden),
+    openShortcuts,
+    closeShortcuts,
+    isShortcutsOpen: () => Boolean(shortcutsModal && !shortcutsModal.hidden),
+  };
+}

@@ -1,14 +1,38 @@
-import {
-  TrajectoryRenderer, HeatmapRenderer, DirectionRenderer, TransitionRenderer,
-  NATIVE_PALETTE, formatNumber, setDisplayUnits, effectiveDevicePixelRatio,
-} from "/static/renderers.js";
-import {
-  EChartsPolarRenderer, EChartsHeadingRenderer, EChartsMetricsRenderer,
-  EChartsRoiRenderer, EChartsHistogramRenderer,
-} from "/static/echarts_renderers.js";
-
+import * as SpatialModule from "/static/renderers.js";
+import * as ChartsModule from "/static/echarts_renderers.js";
 import {LiveWindow} from "/static/live_dataset.js";
 import {mountLiveControls} from "/static/live.js";
+
+import {
+  ALL_CATEGORY_KEYS, GROUP_SINGULAR_LABELS, activeCategoryKeys, adaptiveRangeSteps,
+  createUiStore, displayRangeBound, escapeHtml, extractSegmentCatalog, formatCount,
+  formatP, formatResultantR, parseBinaryPayload,
+} from "/static/ui/store.js";
+import {
+  RANGE_IDS, buildViewRecipe, collectAnalysisState, downloadBlob, persistUrlState,
+} from "/static/ui/url_recipe.js";
+import {mountSourceBrowser} from "/static/ui/source_browser.js";
+import {mountCommandPalette} from "/static/ui/command_palette.js";
+import {
+  bindSidebarTabs, createAdaptiveRangeControl, populateCategoryChecklists,
+  renderActiveFilterBar, renderAnimalToggles, renderDatasetSummary,
+  renderFilterAudit, setSidebarTab, syncDatasetCapabilities,
+} from "/static/ui/controls_sidebar.js";
+import {mountInspectorAndSummaryTable} from "/static/ui/inspector_table.js";
+import {createPlaybackController} from "/static/ui/playback.js";
+import {
+  captureSelfContainedReport, exportActiveFigureSvg, snapshotChart,
+  snapshotOverviewComposite, snapshotSpatialRenderer, talkGrid,
+} from "/static/ui/report_export.js";
+
+const {
+  TrajectoryRenderer, HeatmapRenderer, DirectionRenderer, TransitionRenderer,
+  NATIVE_PALETTE, formatNumber, setDisplayUnits, effectiveDevicePixelRatio,
+} = SpatialModule;
+const {
+  EChartsPolarRenderer, EChartsHeadingRenderer, EChartsMetricsRenderer,
+  EChartsRoiRenderer, EChartsHistogramRenderer,
+} = ChartsModule;
 
 const liveMode = location.pathname === "/live/";
 let liveViewFixed = false;
@@ -22,6 +46,8 @@ const statusDetail = byId("status-detail");
 const sourceInput = byId("source-input");
 const applyButton = byId("apply-button");
 const resetViewButton = byId("reset-view-button");
+
+const uiStore = createUiStore();
 
 let datasetHeader = null;
 let worker = null;
@@ -38,15 +64,10 @@ let products = {};
 let sharedView = null;
 let newDataset = false;
 let sampleSeed = 0;
-let playbackFrame = null;
-let playbackLast = 0;
-let sequentialAccum = 0;
 let rings = [{x: 0, z: 0, r: 3}];
 let activeRing = 0;
 let animalVisibility = [];
 let displayNames = {};
-let visibleSegmentOptions = [];
-let currentDurationSummary = null;
 let lastSummary = null;
 let ringFrame = null;
 let currentLens = "trajectory";
@@ -57,8 +78,6 @@ let mirrorRules = [];
 let mirrorAxis = "x";
 let mirrorCoordinate = 0;
 let initialUrlStateAvailable = true;
-let playbackPlaying = false;
-let playbackActive = false;
 const rangeControls = new Map();
 
 function syncAngleSourceControls(value) {
@@ -96,11 +115,12 @@ function showStatusToast(kind, title, detail) {
 }
 
 function setStatus(kind, title, detail) {
+  if (!statusDock) return;
   statusDock.className = `status-dock ${kind || ""}`;
-  shell.setAttribute("aria-busy", String(kind === "working"));
+  shell?.setAttribute("aria-busy", String(kind === "working"));
   statusDock.title = detail ? `${title} — ${detail}` : title;
-  statusTitle.textContent = title;
-  statusDetail.textContent = detail || "";
+  if (statusTitle) statusTitle.textContent = title;
+  if (statusDetail) statusDetail.textContent = detail || "";
   clearTimeout(statusToastTimer);
   statusToastTimer = null;
   if (kind === "error") {
@@ -111,12 +131,10 @@ function setStatus(kind, title, detail) {
     if (immediate) {
       showStatusToast("working", title, detail);
     } else {
-      // Delay the bottom-right overlay slightly so sub-160ms filter/panel/visibility
-      // updates render seamlessly in-place with zero flash or layout shift.
       statusToastTimer = setTimeout(() => {
         statusToastTimer = null;
         if (statusDock.classList.contains("working")) showStatusToast("working", title, detail);
-      }, 160);
+      }, 180);
     }
   } else {
     hideStatusToast();
@@ -139,9 +157,25 @@ function setLoadProgress(value = null) {
 
 byId("toast-dismiss")?.addEventListener("click", hideStatusToast);
 
+let trajectoryRenderer = null;
+let heatmapRenderer = null;
+let directionRenderer = null;
+let polarRenderer = null;
+let headingRenderer = null;
+let metricsRenderer = null;
+let roiRenderer = null;
+let velocityHistogram = null;
+let displacementHistogram = null;
+let transitionRenderer = null;
+let spatialRenderers = [];
+let echartsAnimalRenderers = [];
+
 function syncView(view, source) {
+  if (!view) return;
   sharedView = {...view};
-  for (const renderer of spatialRenderers) if (renderer !== source && renderer.data) renderer.setView(sharedView, false);
+  for (const renderer of spatialRenderers) {
+    if (renderer && renderer !== source && renderer.data) renderer.setView(sharedView, false);
+  }
 }
 
 function handleSpatialViewChange(view, source) {
@@ -149,17 +183,8 @@ function handleSpatialViewChange(view, source) {
   syncView(view, source);
 }
 
-let trajectoryRenderer;
-let heatmapRenderer;
-let directionRenderer;
-let polarRenderer;
-let headingRenderer;
-let metricsRenderer;
-let roiRenderer;
-let velocityHistogram;
-let displacementHistogram;
-let transitionRenderer;
-
+// Bug #18 fix: Resilient renderer setup so UI controls & Source browser remain
+// 100% functional even if WebGL2 fails on unaccelerated / remote displays.
 try {
   trajectoryRenderer = new TrajectoryRenderer(byId("trajectory-plot"), handleSpatialViewChange);
   heatmapRenderer = new HeatmapRenderer(byId("heatmap-plot"), handleSpatialViewChange);
@@ -171,36 +196,53 @@ try {
   velocityHistogram = new EChartsHistogramRenderer(byId("velocity-hist"), "velocity-distribution");
   displacementHistogram = new EChartsHistogramRenderer(byId("displacement-hist"), "displacement-distribution");
   transitionRenderer = new TransitionRenderer(byId("transition-plot"), handleSpatialViewChange);
+  spatialRenderers = [trajectoryRenderer, heatmapRenderer, directionRenderer, transitionRenderer].filter(Boolean);
+  echartsAnimalRenderers = [polarRenderer, headingRenderer, metricsRenderer, roiRenderer].filter(Boolean);
 } catch (error) {
-  setStatus("error", "Renderer unavailable", error.message);
-  throw error;
+  spatialRenderers = [trajectoryRenderer, heatmapRenderer, directionRenderer, transitionRenderer].filter(Boolean);
+  echartsAnimalRenderers = [polarRenderer, headingRenderer, metricsRenderer, roiRenderer].filter(Boolean);
+  setStatus(
+    "error",
+    "Graphics acceleration unavailable",
+    `${error.message || "WebGL2 could not initialize."} Enable hardware acceleration or inspect tables and exports.`,
+  );
 }
-const spatialRenderers = [trajectoryRenderer, heatmapRenderer, directionRenderer, transitionRenderer];
-const echartsAnimalRenderers = [polarRenderer, headingRenderer, metricsRenderer, roiRenderer];
+
 for (const chart of echartsAnimalRenderers) {
-  chart.setAnimalVisibilityChangeHandler?.((nextVisibility) => {
+  chart.setAnimalVisibilityChangeHandler?.(nextVisibility => {
     animalVisibility = [...nextVisibility];
     renderAnimalVisibility();
     applyAnimalVisibility();
+    refreshActiveFilterPills();
   });
 }
-trajectoryRenderer.setInspectHandler((point, view) => {
+
+trajectoryRenderer?.setInspectHandler((point, view) => {
   if (!workerReady || !worker) return;
   const requestId = ++latestInspectRequest;
   worker.postMessage({
-    type: "inspect", requestId, panel: point.panel, x: point.x, z: point.z,
-    tolerance: Math.max(view.xmax - view.xmin, view.zmax - view.zmin) * .018,
+    type: "inspect",
+    requestId,
+    panel: point.panel,
+    x: point.x,
+    z: point.z,
+    tolerance: Math.max(view.xmax - view.xmin, view.zmax - view.zmin) * 0.018,
   });
   byId("segment-inspector").textContent = "Finding the nearest retained segment…";
 });
+
 function handleRingMove(source, index, x, z, final, radius = null) {
   if (!rings[index]) return;
-  rings[index] = {...rings[index], x, z,
-    r: Number.isFinite(radius) ? Math.max(.01, radius) : rings[index].r};
+  rings[index] = {
+    ...rings[index],
+    x,
+    z,
+    r: Number.isFinite(radius) ? Math.max(0.01, radius) : rings[index].r,
+  };
   activeRing = index;
   updateRingControlValues();
   for (const renderer of spatialRenderers) {
-    if (renderer === source || !renderer.data) continue;
+    if (renderer === source || !renderer?.data) continue;
     renderer.setRings(rings, byId("ring-enabled").checked, byId("ring-match").value, false);
   }
   scheduleLocalRingObserver(final, source);
@@ -221,268 +263,68 @@ function deleteRing(index = activeRing) {
 }
 
 for (const renderer of spatialRenderers) {
-  renderer.setRingMoveHandler((...args) => handleRingMove(renderer, ...args));
-  renderer.setRingSelectHandler(selectRing);
-  renderer.setRingDeleteHandler(deleteRing);
+  renderer.setRingMoveHandler?.((...args) => handleRingMove(renderer, ...args));
+  renderer.setRingSelectHandler?.(selectRing);
+  renderer.setRingDeleteHandler?.(deleteRing);
 }
 
 function clearTransitionSelection() {
   if (!transitionSelectionActive) return;
   transitionSelectionActive = false;
-  transitionRenderer.clearTrajectoryOverlay();
+  transitionRenderer?.clearTrajectoryOverlay?.();
   byId("segment-inspector").textContent = "Transition selection cleared. Click a supported cell to reveal its raw paths.";
   setStatus("ready", "Transition selection cleared", "The shared curtain and analytical subset remain active.");
 }
 
-transitionRenderer.setInspectHandler(point => {
+transitionRenderer?.setInspectHandler?.(point => {
   const cell = transitionRenderer.cellAt(point);
-  if (!cell) { clearTransitionSelection(); return; }
+  if (!cell) {
+    clearTransitionSelection();
+    return;
+  }
   if (!workerReady || !worker) return;
   const requestId = ++latestInspectRequest;
   worker.postMessage({
-    type: "transition-inspect", requestId,
-    panel: cell.panel, ix: cell.ix, iz: cell.iz, x: cell.x, z: cell.z,
+    type: "transition-inspect",
+    requestId,
+    panel: cell.panel,
+    ix: cell.ix,
+    iz: cell.iz,
+    x: cell.x,
+    z: cell.z,
   });
   setStatus("working", "Selecting transition paths", "Finding the unique segments that entered the selected spatial cell.");
 });
-transitionRenderer.setBackgroundHandler(clearTransitionSelection);
+transitionRenderer?.setBackgroundHandler?.(clearTransitionSelection);
 
-function parseBinary(buffer) {
-  const view = new DataView(buffer);
-  const headerLength = view.getUint32(0, true);
-  const headerText = new TextDecoder().decode(new Uint8Array(buffer, 4, headerLength));
-  const parsed = JSON.parse(headerText);
-  return {header: parsed, bodyOffset: 4 + headerLength + (parsed.bodyPadding || 0)};
+function numberValue(id, fallback = 0) {
+  const value = Number(byId(id)?.value);
+  return Number.isFinite(value) ? value : fallback;
 }
 
-function formatCount(value) {
-  return new Intl.NumberFormat().format(Number(value) || 0);
+function optionalNumber(id) {
+  const text = byId(id)?.value;
+  if (text === "" || text == null) return null;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : null;
 }
 
-function displayRangeBound(value, integer = false, upper = false) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return 0;
-  if (integer) return Math.round(number);
-  const scaled = number * 10;
-  return (upper ? Math.ceil(scaled - 1e-9) : Math.floor(scaled + 1e-9)) / 10;
+function rangeValue(minId, maxId, fallback) {
+  let lo = liveMode && byId(minId)?.value === "" ? fallback[0] : numberValue(minId, fallback[0]);
+  let hi = liveMode && byId(maxId)?.value === "" ? fallback[1] : numberValue(maxId, fallback[1]);
+  if (lo > hi) [lo, hi] = [hi, lo];
+  return [lo, hi];
 }
 
-function datasetSummary(visible = null) {
-  const counts = datasetHeader?.counts;
-  if (!counts) return;
-  const rows = visible?.visibleRows ?? counts.retainedRows;
-  const segments = visible?.visibleSegments ?? counts.segments;
-  const animals = visible?.animals ?? counts.animals;
-  byId("dataset-summary").innerHTML = `
-    <div><b>${formatCount(rows)}</b><span>visible / ${formatCount(counts.retainedRows)} rows</span></div>
-    <div><b>${formatCount(segments)}</b><span>visible / ${formatCount(counts.segments)} segments</span></div>
-    <div><b>${formatCount(counts.animals)}</b><span>animals</span></div>
-    <div><b>${liveMode ? "Live" : formatCount(counts.files)}</b><span>${liveMode ? "observation window" : "files"}${counts.duplicateFilesSkipped ? ` · ${formatCount(counts.duplicateFilesSkipped)} duplicate copies skipped` : ""}${counts.unsupportedFilesSkipped ? ` · ${formatCount(counts.unsupportedFilesSkipped)} non-trajectory CSVs skipped` : ""}</span></div>`;
-  const kpi = byId("workspace-kpi");
-  if (kpi) {
-    const filtered = segments < counts.segments || rows < counts.retainedRows;
-    const pct = counts.segments ? Math.round(segments / counts.segments * 100) : 100;
-    const compactRows = rows >= 1e6 ? `${(rows / 1e6).toFixed(1)}M` : (rows >= 1e3 ? `${(rows / 1e3).toFixed(1)}k` : String(rows));
-    kpi.classList.toggle("is-filtered", filtered);
-    kpi.innerHTML = filtered
-      ? `<b>${formatCount(segments)}</b><span>/ ${formatCount(counts.segments)} trials (${pct}%)</span><i>·</i><b>${formatCount(animals)}</b><span>animals</span><i>·</i><span>${compactRows} pts</span>`
-      : `<b>${formatCount(segments)}</b><span>trials</span><i>·</i><b>${formatCount(animals)}</b><span>animals</span><i>·</i><span>${compactRows} pts</span>`;
-    kpi.title = `${formatCount(segments)} of ${formatCount(counts.segments)} trials (${pct}%) · ${formatCount(animals)} of ${formatCount(counts.animals)} animals · ${formatCount(rows)} of ${formatCount(counts.retainedRows)} retained rows`;
-  }
-}
-
-function renderFilterAudit(audit = []) {
-  const host = byId("filter-audit");
-  if (!host) return;
-  if (!audit.length) { host.innerHTML = ""; return; }
-  const source = audit[0] || {segments: 0, rows: 0};
-  const finalStage = audit[audit.length - 1] || source;
-  const baseRows = Math.max(1, Number(source.rows) || 1);
-  const baseSegments = Math.max(1, Number(source.segments) || 1);
-  const finalPct = Math.max(0, Math.min(100, Number(finalStage.segments) / baseSegments * 100));
-  const rowsHtml = audit.map((stage, index) => {
-    const previous = audit[Math.max(0, index - 1)] || source;
-    const kept = Math.max(0, Math.min(100, Number(stage.segments) / baseSegments * 100));
-    const rowKept = Math.max(0, Math.min(100, Number(stage.rows) / baseRows * 100));
-    const lostRows = Math.max(0, (Number(previous.rows) || 0) - (Number(stage.rows) || 0));
-    const lostSegments = Math.max(0, (Number(previous.segments) || 0) - (Number(stage.segments) || 0));
-    const detail = stage.detail || "Applied to the retained source";
-    const title = `${stage.label} · ${detail}: ${formatCount(stage.segments)} of ${formatCount(source.segments)} replicate segments and ${formatCount(stage.rows)} of ${formatCount(source.rows)} rows retained.${index ? ` This step removed ${formatCount(lostSegments)} segments and ${formatCount(lostRows)} rows.` : ""}`;
-    return `<div class="filter-audit-row" title="${escapeHtml(title)}">
-      <div class="audit-copy"><b>${escapeHtml(stage.label)}</b><span>${escapeHtml(detail)}</span></div>
-      <i aria-hidden="true"><span style="width:${kept.toFixed(1)}%"></span></i>
-      <small><b>${formatCount(stage.segments)} / ${formatCount(source.segments)}</b><span>${formatNumber(kept, 1)}% · ${formatNumber(rowKept, 1)}% rows</span></small>
-    </div>`;
-  }).join("");
-  const wasOpen = host.querySelector("details")?.open ?? false;
-  host.innerHTML = `<details class="filter-audit-details"${wasOpen ? " open" : ""}>
-    <summary><span>Filter audit</span><b>${formatCount(finalStage.segments)} / ${formatCount(source.segments)} (${formatNumber(finalPct, 0)}%)</b></summary>
-    <div class="filter-audit-list">${rowsHtml}</div>
-  </details>`;
-}
-
-function applyAnimalVisibility() {
-  trajectoryRenderer.setAnimalVisibility(animalVisibility);
-  const charts = [polarRenderer, headingRenderer, metricsRenderer, roiRenderer];
-  for (const chart of charts) {
-    if (typeof chart.setAnimalVisibility === "function") chart.setAnimalVisibility(animalVisibility);
-    else chart.animalVisibility = [...animalVisibility];
-  }
-}
-
-function renderAnimalVisibility() {
-  const host = byId("animal-visibility");
-  host.replaceChildren();
-  const names = datasetHeader?.categories?.animal || [];
-  if (animalVisibility.length !== names.length) animalVisibility = names.map(() => true);
-  names.forEach((name, index) => {
-    const label = document.createElement("label");
-    label.className = "animal-toggle";
-    label.style.setProperty("--animal-color", NATIVE_PALETTE[index % 16]);
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox"; checkbox.checked = animalVisibility[index] !== false;
-    checkbox.setAttribute("aria-label", `Show ${name}`);
-    const dot = document.createElement("span"); dot.className = "animal-dot";
-    const text = document.createElement("span"); text.textContent = name; text.title = name;
-    label.append(checkbox, dot, text); host.appendChild(label);
-    checkbox.addEventListener("change", () => {
-      animalVisibility[index] = checkbox.checked;
-      label.classList.toggle("muted", !checkbox.checked);
-      applyAnimalVisibility();
-    });
-  });
-  byId("animals-all").disabled = !names.length;
-  byId("animals-none").disabled = !names.length;
-  byId("animals-invert").disabled = !names.length;
-}
-
-function drawMiniHistogram(canvas, histogram, selected) {
-  const width = Math.max(180, canvas.clientWidth || 260), height = 46;
-  const dpr = Math.min(devicePixelRatio || 1, 2);
-  canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
-  const context = canvas.getContext("2d");
-  context.setTransform(dpr, 0, 0, dpr, 0, 0); context.clearRect(0, 0, width, height);
-  const counts = histogram.counts || [], edges = histogram.edges || [0, 1];
-  const maximum = Math.max(1, ...counts);
-  const span = Math.max(1e-12, edges[edges.length - 1] - edges[0]);
-  for (let index = 0; index < counts.length; index += 1) {
-    const x0 = (edges[index] - edges[0]) / span * width;
-    const x1 = (edges[index + 1] - edges[0]) / span * width;
-    const bar = Math.max(1, counts[index] / maximum * (height - 5));
-    const midpoint = (edges[index] + edges[index + 1]) / 2;
-    context.fillStyle = midpoint >= selected[0] && midpoint <= selected[1]
-      ? "rgba(8,124,114,.76)" : "rgba(113,132,126,.22)";
-    context.fillRect(x0, height - bar, Math.max(1, x1 - x0 - .5), bar);
-  }
-  if (histogram.overflow) {
-    context.fillStyle = "rgba(221,101,72,.72)";
-    context.fillRect(width - 3, 0, 3, height);
-  }
-}
-
-function createRangeControl(key, label, idMin, idMax) {
-  let histogram = datasetHeader.filterHistograms[key];
-  const exact = histogram.range, display = histogram.displayRange;
-  const integer = key === "trial" || key === "step" || key === "replicate";
-  const step = integer ? 1 : Math.max(1e-6, (display[1] - display[0]) / 500);
-  const inputStep = integer ? 1 : .1;
-  // The mini-chart may clip extreme outliers, but an untouched control always
-  // means the exact full dataset range. Playback has its own p95/p99 cap.
-  const initialRange = exact;
-  const shownExact = [
-    displayRangeBound(initialRange[0], integer, false),
-    displayRangeBound(initialRange[1], integer, true),
-  ];
-  const host = document.createElement("section"); host.className = "range-filter";
-  host.innerHTML = `
-    <div class="range-filter-head"><b>${label}</b><small>${histogram.overflow ? `${formatCount(histogram.overflow)} above mini-chart` : "complete distribution"}</small></div>
-    <canvas class="mini-hist" aria-label="${label} distribution"></canvas>
-    <div class="dual-range">
-      <input class="range-low" type="range" min="${display[0]}" max="${display[1]}" step="${step}" value="${display[0]}" aria-label="${label} lower bound">
-      <input class="range-high" type="range" min="${display[0]}" max="${display[1]}" step="${step}" value="${display[1]}" aria-label="${label} upper bound">
-    </div>
-    <div class="range-values">
-      <label>Minimum<input id="${idMin}" type="number" step="${inputStep}" value="${liveMode ? "" : shownExact[0]}" placeholder="${shownExact[0]}"></label>
-      <label>Maximum<input id="${idMax}" type="number" step="${inputStep}" value="${liveMode ? "" : shownExact[1]}" placeholder="${shownExact[1]}"></label>
-    </div>`;
-  byId("range-filters").appendChild(host);
-  const canvas = host.querySelector("canvas"), low = host.querySelector(".range-low"), high = host.querySelector(".range-high");
-  const distributionNote = host.querySelector(".range-filter-head small");
-  const loInput = byId(idMin), hiInput = byId(idMax);
-  const redraw = () => drawMiniHistogram(canvas, histogram, rangeValue(idMin, idMax, histogram.range));
-  const updateRange = next => {
-    if (!liveMode) return;
-    histogram = {...histogram, ...next};
-    for (const [slider, input, index] of [[low, loInput, 0], [high, hiInput, 1]]) {
-      slider.min = histogram.displayRange[0]; slider.max = histogram.displayRange[1];
-      slider.step = integer ? 1 : Math.max(1e-6, (Number(slider.max) - Number(slider.min)) / 500);
-      slider.value = input.value || (index === 0 ? slider.min : slider.max);
-      input.placeholder = displayRangeBound(histogram.range[index], integer, index === 1);
-    }
-  };
-  const fromSlider = changed => {
-    if (Number(low.value) > Number(high.value)) {
-      if (changed === low) high.value = low.value; else low.value = high.value;
-    }
-    loInput.value = displayRangeBound(low.value, integer, false);
-    hiInput.value = displayRangeBound(high.value, integer, true);
-    redraw();
-    scheduleDataUpdate(120);
-  };
-  low.addEventListener("input", () => fromSlider(low));
-  high.addEventListener("input", () => fromSlider(high));
-  for (const input of [loInput, hiInput]) input.addEventListener("change", () => {
-    low.value = Math.max(Number(low.min), Math.min(Number(low.max), Number(loInput.value)));
-    high.value = Math.max(Number(high.min), Math.min(Number(high.max), Number(hiInput.value)));
-    redraw(); scheduleDataUpdate(100);
-  });
-  new ResizeObserver(redraw).observe(canvas);
-  redraw();
-  const setHistogram = next => {
-    if (!next) return;
-    histogram = {...histogram, ...next};
-    distributionNote.textContent = `${formatCount(next.visible)} in current AND subset${next.overflow ? ` · ${formatCount(next.overflow)} above chart` : ""}`;
-    redraw();
-  };
-  rangeControls.set(key, {host, redraw, setHistogram, low, high, loInput, hiInput, updateRange});
-}
-
-function loadDisplayNames() {
-  displayNames = structuredClone(datasetHeader.displayCategories || datasetHeader.categories || {});
-  try {
-    const stored = JSON.parse(localStorage.getItem("daari-deepa-labels") || "{}");
-    for (const key of ["config", "scene", "vr", "fly", "folder"]) {
-      const raw = datasetHeader.categories[key] || [];
-      const overrides = stored[key] && typeof stored[key] === "object" ? stored[key] : {};
-      displayNames[key] = raw.map((name, index) =>
-        overrides[name] || (key === "config" ? stored[name] : null)
-        || displayNames[key]?.[index] || name);
-    }
-  } catch (_) { /* device-local overrides are optional */ }
-}
-
-function renderDisplayLabels() {
-  const key = byId("label-axis").value;
-  const host = byId("panel-labels"); host.replaceChildren();
-  const raw = datasetHeader.categories[key] || [];
-  raw.forEach((name, index) => {
-    const label = document.createElement("label");
-    const source = document.createElement("span"); source.textContent = name; source.title = name;
-    const input = document.createElement("input"); input.value = displayNames[key]?.[index] || name; input.title = input.value;
-    label.append(source, input); host.appendChild(label);
-    input.addEventListener("change", () => {
-      displayNames[key][index] = input.value.trim() || name;
-      input.title = displayNames[key][index];
-      try {
-        const stored = JSON.parse(localStorage.getItem("daari-deepa-labels") || "{}");
-        stored[key] = stored[key] && typeof stored[key] === "object" ? stored[key] : {};
-        stored[key][name] = displayNames[key][index];
-        localStorage.setItem("daari-deepa-labels", JSON.stringify(stored));
-      } catch (_) { /* local persistence is best-effort */ }
-      const option = byId(`filter-${key}`)?.querySelector(`span[data-code="${index}"]`);
-      if (option) option.textContent = displayNames[key][index];
-      scheduleDataUpdate(20);
-    });
+function observationWindows() {
+  return ["a", "b"].map((key, index) => {
+    let xmin = numberValue(`window-${key}-xmin`);
+    let xmax = numberValue(`window-${key}-xmax`);
+    let zmin = numberValue(`window-${key}-zmin`);
+    let zmax = numberValue(`window-${key}-zmax`);
+    if (xmin > xmax) [xmin, xmax] = [xmax, xmin];
+    if (zmin > zmax) [zmin, zmax] = [zmax, zmin];
+    return {name: `Window ${String.fromCharCode(65 + index)}`, xmin, xmax, zmin, zmax};
   });
 }
 
@@ -493,8 +335,161 @@ function filterChoices(key) {
 function setFilterSelection(key, selected, defaultAll = true) {
   const choices = filterChoices(key);
   const wanted = new Set((selected || []).map(Number));
-  for (const choice of choices) choice.checked = defaultAll && !wanted.size
-    ? true : wanted.has(Number(choice.value));
+  for (const choice of choices) {
+    choice.checked = defaultAll && !wanted.size ? true : wanted.has(Number(choice.value));
+  }
+}
+
+function selectedCodes(key) {
+  const selected = filterChoices(key).filter(choice => choice.checked).map(choice => Number(choice.value));
+  return selected.length ? selected : [-1];
+}
+
+function dimNonFlyingEnabled() {
+  const control = byId("dim-non-flying");
+  return Boolean(control && !control.disabled && control.checked);
+}
+
+function applyFlightEmphasis(redraw = true) {
+  const enabled = dimNonFlyingEnabled();
+  trajectoryRenderer?.setDimNonFlying?.(enabled, redraw && ["trajectory", "compare"].includes(currentView));
+  if (headingRenderer) {
+    headingRenderer.dimNonFlying = enabled;
+    if (redraw && currentView === "heading") headingRenderer.draw(true);
+  }
+}
+
+function syncFlightControls() {
+  const {recorded, variance} = datasetHeader?.flight || {};
+  const available = !liveMode && Boolean(recorded || variance);
+  byId("flight-controls").hidden = !available;
+  const flightOption = byId("color-by")?.querySelector('option[value="flight"]');
+  if (flightOption) flightOption.disabled = !available;
+  if (!available && byId("color-by")?.value === "flight") byId("color-by").value = "categorical";
+  byId("flight-only").disabled = !available;
+  byId("dim-non-flying").disabled = !available;
+  byId("minimum-flight-percent").disabled = !available;
+  byId("flight-variance-threshold").disabled = !(available && variance);
+  byId("flight-help").textContent = variance
+    ? "Blank uses the saved flight decision. An override uses variance above the entered value. Unmeasured time does not count as flying."
+    : "This recording has flight decisions. A variance override requires recorded variance. Unmeasured time does not count as flying.";
+  applyFlightEmphasis(false);
+}
+
+function applyAnimalVisibility() {
+  trajectoryRenderer?.setAnimalVisibility?.(animalVisibility);
+  for (const chart of echartsAnimalRenderers) {
+    if (typeof chart.setAnimalVisibility === "function") chart.setAnimalVisibility(animalVisibility);
+    else chart.animalVisibility = [...animalVisibility];
+  }
+}
+
+function setAnimalVisibilityState(next, rerenderPills = true) {
+  animalVisibility = [...next];
+  if (rerenderPills) renderAnimalVisibility();
+  applyAnimalVisibility();
+}
+
+function soloAnimalByIndex(animalIndex) {
+  const names = datasetHeader?.categories?.animal || [];
+  if (!names.length || animalIndex < 0 || animalIndex >= names.length) return;
+  const alreadySolo = animalVisibility.length === names.length
+    && animalVisibility.every((v, i) => (i === animalIndex ? v !== false : v === false));
+  const next = alreadySolo ? names.map(() => true) : names.map((_, i) => i === animalIndex);
+  setAnimalVisibilityState(next, true);
+  refreshActiveFilterPills();
+}
+
+let inspectorTable = null;
+
+function refreshActiveFilterPills() {
+  renderActiveFilterBar({
+    byId,
+    datasetHeader,
+    liveMode,
+    uiStore,
+    rangeControls,
+    filterChoices,
+    setFilterSelection,
+    getAnimalVisibility: () => animalVisibility,
+    setAnimalVisibility: (next, rerender) => {
+      setAnimalVisibilityState(next, rerender);
+      refreshActiveFilterPills();
+    },
+    rings,
+    clearSoloSegment: () => inspectorTable?.clearSoloSegment(),
+    clearExcludedSegments: () => inspectorTable?.clearExcludedSegments(),
+    scheduleDataUpdate,
+    applyLocalRingObserver,
+  });
+}
+
+function renderAnimalVisibility() {
+  renderAnimalToggles({
+    byId,
+    datasetHeader,
+    getAnimalVisibility: () => animalVisibility,
+    setAnimalVisibility: setAnimalVisibilityState,
+    palette: NATIVE_PALETTE,
+    renderActiveFilterBar: refreshActiveFilterPills,
+  });
+}
+
+function datasetSummary(visible = null) {
+  renderDatasetSummary({datasetHeader, visible, liveMode, byId, formatNumber});
+}
+
+function loadDisplayNames() {
+  displayNames = structuredClone(datasetHeader.displayCategories || datasetHeader.categories || {});
+  try {
+    const stored = JSON.parse(localStorage.getItem("daari-deepa-labels") || "{}");
+    for (const key of activeCategoryKeys(datasetHeader)) {
+      const raw = datasetHeader.categories[key] || [];
+      const overrides = stored[key] && typeof stored[key] === "object" ? stored[key] : {};
+      displayNames[key] = raw.map((name, index) =>
+        overrides[name]
+        || (key === "config" ? stored[name] : null)
+        || displayNames[key]?.[index]
+        || name);
+    }
+  } catch (_) {
+    /* device-local overrides are optional */
+  }
+}
+
+function renderDisplayLabels() {
+  const key = byId("label-axis").value;
+  const host = byId("panel-labels");
+  if (!host || !datasetHeader) return;
+  host.replaceChildren();
+  const raw = datasetHeader.categories?.[key] || [];
+  raw.forEach((name, index) => {
+    const label = document.createElement("label");
+    const source = document.createElement("span");
+    source.textContent = name;
+    source.title = name;
+    const input = document.createElement("input");
+    input.value = displayNames[key]?.[index] || name;
+    input.title = input.value;
+    label.append(source, input);
+    host.appendChild(label);
+    input.addEventListener("change", () => {
+      displayNames[key] = displayNames[key] || [];
+      displayNames[key][index] = input.value.trim() || name;
+      input.title = displayNames[key][index];
+      try {
+        const stored = JSON.parse(localStorage.getItem("daari-deepa-labels") || "{}");
+        stored[key] = stored[key] && typeof stored[key] === "object" ? stored[key] : {};
+        stored[key][name] = displayNames[key][index];
+        localStorage.setItem("daari-deepa-labels", JSON.stringify(stored));
+      } catch (_) {
+        /* local persistence is best-effort */
+      }
+      const option = byId(`filter-${key}`)?.querySelector(`span[data-code="${index}"]`);
+      if (option) option.textContent = displayNames[key][index];
+      scheduleDataUpdate(20);
+    });
+  });
 }
 
 function inferredMirrorRules() {
@@ -510,14 +505,19 @@ function inferredMirrorRules() {
   return [...groups.values()].filter(group => group.length >= 2).map(group => {
     const reference = group.find(item => item.sign >= 0) || group[0];
     const reflected = group.find(item => item !== reference && item.sign < 0) || group.find(item => item !== reference);
-    return {reference: reference.code, reflected: reflected.code, groupBy: "config",
-      label: reference.label || "Mirrored pair", automatic: true};
+    return {
+      reference: reference.code,
+      reflected: reflected.code,
+      groupBy: "config",
+      label: reference.label || "Mirrored pair",
+      automatic: true,
+    };
   });
 }
 
 function mirrorGroupKey() {
   const key = byId("group-by")?.value || "config";
-  return ["config", "scene", "vr", "fly", "folder"].includes(key) ? key : null;
+  return ALL_CATEGORY_KEYS.includes(key) ? key : null;
 }
 
 function activeMirrorRules() {
@@ -531,10 +531,12 @@ function mirrorOrderKey(key = mirrorGroupKey()) {
 }
 
 function mirrorGroupLabel(key = mirrorGroupKey()) {
-  return ({config: "Treatment", scene: "Scene", vr: "VR arena", fly: "Animal", folder: "Source folder"})[key] || "Pooled";
+  return GROUP_SINGULAR_LABELS[key] || "Pooled";
 }
 
-function mirrorPreferencesKey() { return "daari-deepa-mirror-configs/v2"; }
+function mirrorPreferencesKey() {
+  return "daari-deepa-mirror-configs/v2";
+}
 
 function saveMirrorPreferences() {
   if (!datasetHeader || !sourceInput.value) return;
@@ -542,13 +544,18 @@ function saveMirrorPreferences() {
     const stored = JSON.parse(localStorage.getItem(mirrorPreferencesKey()) || "{}");
     stored[sourceInput.value] = {
       rules: mirrorRules.map(rule => ({
-        reference: Number(rule.reference), reflected: Number(rule.reflected),
-        groupBy: rule.groupBy || "config", label: rule.label || "",
+        reference: Number(rule.reference),
+        reflected: Number(rule.reflected),
+        groupBy: rule.groupBy || "config",
+        label: rule.label || "",
       })),
-      axis: mirrorAxis, coordinate: mirrorCoordinate,
+      axis: mirrorAxis,
+      coordinate: mirrorCoordinate,
     };
     localStorage.setItem(mirrorPreferencesKey(), JSON.stringify(stored));
-  } catch (_) { /* device-local persistence is best-effort */ }
+  } catch (_) {
+    /* device-local persistence is best-effort */
+  }
 }
 
 function loadMirrorPreferences() {
@@ -559,12 +566,14 @@ function loadMirrorPreferences() {
     mirrorAxis = stored.axis === "z" ? "z" : "x";
     mirrorCoordinate = Number(stored.coordinate) || 0;
     return true;
-  } catch (_) { return false; }
+  } catch (_) {
+    return false;
+  }
 }
 
 function setMirrorGuide(rule = null) {
   const guide = rule ? {axis: mirrorAxis, coordinate: mirrorCoordinate} : null;
-  for (const renderer of spatialRenderers) renderer.setMirrorGuide(guide);
+  for (const renderer of spatialRenderers) renderer.setMirrorGuide?.(guide);
 }
 
 function syncMirrorAvailability() {
@@ -581,6 +590,7 @@ function syncMirrorAvailability() {
 
 function renderMirrorPairs() {
   const host = byId("mirror-pair-list");
+  if (!host) return;
   host.replaceChildren();
   const key = mirrorGroupKey();
   const categories = key ? (datasetHeader?.categories?.[key] || []) : [];
@@ -591,33 +601,45 @@ function renderMirrorPairs() {
   byId("mirror-axis").value = mirrorAxis;
   byId("mirror-coordinate").value = mirrorCoordinate;
   if (!rules.length) {
-    const empty = document.createElement("span"); empty.className = "empty-control";
-    empty.textContent = !key ? "Select a categorical panel split first."
+    const empty = document.createElement("span");
+    empty.className = "empty-control";
+    empty.textContent = !key
+      ? "Select a categorical panel split first."
       : (categories.length > 1 ? `No ${mirrorGroupLabel(key).toLowerCase()} pairs yet. Add one to define a common frame.` : `At least two ${mirrorGroupLabel(key).toLowerCase()} values are required.`);
     host.appendChild(empty);
   }
   rules.forEach(rule => {
-    const row = document.createElement("div"); row.className = "mirror-pair";
+    const row = document.createElement("div");
+    row.className = "mirror-pair";
     row.innerHTML = `
       <label>Keep as reference<select class="mirror-reference">${optionHtml}</select></label>
       <span class="mirror-arrow" title="Reflect the second treatment into the first treatment's frame">↑ reflect into reference frame</span>
       <label>Reflect this treatment<select class="mirror-reflected">${optionHtml}</select></label>
       <button class="quiet mirror-remove" type="button" aria-label="Delete pair">×</button>`;
-    const reference = row.querySelector(".mirror-reference"), reflected = row.querySelector(".mirror-reflected");
-    reference.value = rule.reference; reflected.value = rule.reflected;
+    const reference = row.querySelector(".mirror-reference");
+    const reflected = row.querySelector(".mirror-reflected");
+    reference.value = rule.reference;
+    reflected.value = rule.reflected;
     const update = () => {
-      rule.reference = Number(reference.value); rule.reflected = Number(reflected.value);
-      rule.groupBy = key; rule.automatic = false;
-      setMirrorGuide(rule); syncMirrorAvailability(); saveMirrorPreferences();
-      scheduleDataUpdate(120);
+      rule.reference = Number(reference.value);
+      rule.reflected = Number(reflected.value);
+      rule.groupBy = key;
+      rule.automatic = false;
+      setMirrorGuide(rule);
+      syncMirrorAvailability();
+      saveMirrorPreferences();
+      scheduleDataUpdate(110);
     };
     for (const control of [reference, reflected]) {
       control.addEventListener("focus", () => setMirrorGuide(rule));
       control.addEventListener("change", update);
     }
     row.querySelector(".mirror-remove").addEventListener("click", () => {
-      mirrorRules.splice(mirrorRules.indexOf(rule), 1); renderMirrorPairs(); setMirrorGuide(null);
-      syncMirrorAvailability(); saveMirrorPreferences();
+      mirrorRules.splice(mirrorRules.indexOf(rule), 1);
+      renderMirrorPairs();
+      setMirrorGuide(null);
+      syncMirrorAvailability();
+      saveMirrorPreferences();
       scheduleDataUpdate(80);
     });
     host.appendChild(row);
@@ -627,72 +649,124 @@ function renderMirrorPairs() {
   syncMirrorAvailability();
 }
 
-function populateCategories() {
-  const categories = byId("category-filters");
-  categories.replaceChildren();
-  const labels = {config: "Treatments", scene: "Scenes", vr: "VR arenas", fly: "Animals", folder: "Source folders"};
-  for (const key of ["config", "scene", "vr", "fly", "folder"]) {
-    const fieldset = document.createElement("fieldset"); fieldset.className = "category-filter";
-    const legend = document.createElement("legend"); legend.textContent = labels[key];
-    const actions = document.createElement("span"); actions.className = "category-filter-actions";
-    const all = document.createElement("button"); all.type = "button"; all.textContent = "All";
-    const none = document.createElement("button"); none.type = "button"; none.textContent = "None";
-    const invert = document.createElement("button"); invert.type = "button"; invert.textContent = "Invert";
-    actions.append(all, none, invert); legend.appendChild(actions);
-    const checklist = document.createElement("div"); checklist.id = `filter-${key}`; checklist.className = "category-checklist";
-    for (const [index, text] of datasetHeader.categories[key].entries()) {
-      const option = document.createElement("label"); option.className = "category-check";
-      const input = document.createElement("input"); input.type = "checkbox";
-      input.value = index; input.dataset.code = index; input.checked = true; input.dataset.scope = "full";
-      const caption = document.createElement("span"); caption.dataset.code = index;
-      caption.textContent = displayNames[key]?.[index] || text;
-      caption.title = text;
-      option.append(input, caption); checklist.appendChild(option);
-    }
-    fieldset.append(legend, checklist); categories.appendChild(fieldset);
-    checklist.addEventListener("change", () => scheduleDataUpdate(140));
-    all.addEventListener("click", () => { setFilterSelection(key, []); scheduleDataUpdate(80); });
-    none.addEventListener("click", () => { setFilterSelection(key, [], false); scheduleDataUpdate(80); });
-    invert.addEventListener("click", () => {
-      for (const choice of filterChoices(key)) choice.checked = !choice.checked;
-      scheduleDataUpdate(80);
-    });
-  }
+function stateContext() {
+  return {
+    byId,
+    datasetHeader,
+    sourceInput,
+    sharedView,
+    liveMode,
+    liveUnitsFixed,
+    selectedCodes,
+    rangeValue,
+    numberValue,
+    optionalNumber,
+    dimNonFlyingEnabled,
+    mirrorRules,
+    mirrorAxis,
+    mirrorCoordinate,
+    mirrorGroupKey,
+    rings,
+    displayNames,
+    observationWindows,
+    currentLens,
+    currentView,
+    panelOrders,
+    sampleSeed,
+    uiStore,
+    saveMirrorPreferences,
+  };
 }
 
+function collectState() {
+  return collectAnalysisState(stateContext());
+}
+
+function persistState() {
+  if (!datasetHeader) return;
+  const state = collectState();
+  persistUrlState(stateContext(), state);
+  refreshActiveFilterPills();
+}
+
+const playback = createPlaybackController({
+  byId,
+  getDatasetHeader: () => datasetHeader,
+  trajectoryRenderer,
+  formatNumber,
+  numberValue,
+  persistState,
+  scheduleCompute: (scope, delay) => scheduleCompute(scope, delay),
+});
+
 function populateControls(restoreUrl = false) {
+  const params = new URLSearchParams(location.search);
+  const hasUrlUnitOverride = restoreUrl && (params.has("uscale") || params.has("uname"));
+
+  syncDatasetCapabilities({
+    byId,
+    datasetHeader,
+    liveMode,
+    uiStore,
+    hasUrlUnitOverride,
+    applyDisplayUnits,
+  });
+
   datasetSummary();
   loadDisplayNames();
+
   const mirrorPairs = Object.values(datasetHeader.configPresentation || {})
     .filter(config => config?.poolable).length / 2;
   if (!restoreUrl) {
     mirrorRules = [];
-    mirrorAxis = "x"; mirrorCoordinate = 0;
+    mirrorAxis = "x";
+    mirrorCoordinate = 0;
     if (!loadMirrorPreferences()) mirrorRules = inferredMirrorRules();
-  } else if (!mirrorRules.length) mirrorRules = inferredMirrorRules();
+  } else if (!mirrorRules.length) {
+    mirrorRules = inferredMirrorRules();
+  }
   byId("mirror-pool").closest("label").title = mirrorPairs >= 1
-    ? `${formatCount(mirrorPairs)} mirrored left/right treatment pair${mirrorPairs === 1 ? "" : "s"} detected. The pairing editor also works with Scene, VR arena, Animal, or Source folder panels.`
+    ? `${formatCount(mirrorPairs)} mirrored left/right treatment pair${mirrorPairs === 1 ? "" : "s"} detected.`
     : "Open Mirror pairing to match values from the current categorical panel split.";
-  populateCategories();
-  byId("range-filters").replaceChildren(); rangeControls.clear();
-  createRangeControl("trial", "Trial number", "trial-min", "trial-max");
-  createRangeControl("step", "Step / segment", "step-min", "step-max");
-  createRangeControl("replicate", "Replicate order (trial × step)", "replicate-min", "replicate-max");
-  createRangeControl("time", "Local trial time (seconds)", "time-min", "time-max");
-  createRangeControl("resultant", "Trial resultant R", "resultant-min", "resultant-max");
-  createRangeControl("peak", "Peak smoothed velocity", "peak-min", "peak-max");
-  createRangeControl("displacement", "Net displacement", "disp-min", "disp-max");
-  createRangeControl("distance", "Distance walked", "distance-min", "distance-max");
+
+  populateCategoryChecklists({
+    byId,
+    datasetHeader,
+    displayNames,
+    filterChoices,
+    setFilterSelection,
+    scheduleDataUpdate,
+  });
+
+  byId("range-filters").replaceChildren();
+  rangeControls.clear();
+  const rangeCtx = {byId, datasetHeader, liveMode, rangeControls, rangeValue, scheduleDataUpdate};
+  createAdaptiveRangeControl(rangeCtx, "trial", "Trial number", "trial-min", "trial-max");
+  createAdaptiveRangeControl(rangeCtx, "step", "Step / segment", "step-min", "step-max");
+  createAdaptiveRangeControl(rangeCtx, "replicate", "Replicate order (trial × step)", "replicate-min", "replicate-max");
+  createAdaptiveRangeControl(rangeCtx, "time", "Local trial time (seconds)", "time-min", "time-max");
+  createAdaptiveRangeControl(rangeCtx, "resultant", "Trial resultant R", "resultant-min", "resultant-max");
+  createAdaptiveRangeControl(rangeCtx, "peak", "Peak smoothed velocity", "peak-min", "peak-max");
+  createAdaptiveRangeControl(rangeCtx, "displacement", "Net displacement", "disp-min", "disp-max");
+  createAdaptiveRangeControl(rangeCtx, "distance", "Distance walked", "distance-min", "distance-max");
+
   const grouped = byId("group-by").value;
-  if (["config", "scene", "vr", "fly", "folder"].includes(grouped)) byId("label-axis").value = grouped;
+  if (activeCategoryKeys(datasetHeader).includes(grouped)) byId("label-axis").value = grouped;
   renderDisplayLabels();
-  applyButton.disabled = false; resetViewButton.disabled = false; byId("resample-button").disabled = false;
+
+  applyButton.disabled = false;
+  resetViewButton.disabled = false;
+  byId("resample-button").disabled = false;
   if (byId("hud-reset-view")) byId("hud-reset-view").disabled = false;
   byId("export-button").disabled = false;
+
   const maxTime = Math.max(0, datasetHeader.playbackQuantiles?.p95 ?? datasetHeader.playbackMax ?? 0);
-  byId("time-scrubber").max = maxTime; byId("time-scrubber").value = maxTime;
-  byId("time-scrubber").disabled = false; byId("play-button").disabled = false;
+  byId("time-scrubber").max = maxTime;
+  byId("time-scrubber").value = maxTime;
+  byId("time-scrubber").disabled = false;
+  byId("play-button").disabled = false;
   byId("time-output").textContent = "all time";
+
   if (restoreUrl) restoreViewStateFromUrl();
   else {
     byId("overview-grouping").value = "panels";
@@ -705,252 +779,90 @@ function populateControls(restoreUrl = false) {
     byId("dim-non-flying").checked = false;
     byId("minimum-flight-percent").value = 80;
     byId("flight-variance-threshold").value = "";
+    byId("exclude-empty-rigs").checked = true;
+    byId("min-steering-var").value = 0;
   }
+
   syncFlightControls();
   renderMirrorPairs();
   byId("transition-split-label").textContent = `Split ${byId("transition-axis").value.toUpperCase()}`;
   renderRingControls();
   animalVisibility = (datasetHeader.categories.animal || []).map(() => true);
   renderAnimalVisibility();
-}
-
-function syncFlightControls() {
-  const {recorded, variance} = datasetHeader?.flight || {};
-  const available = !liveMode && Boolean(recorded || variance);
-  byId("flight-controls").hidden = !available;
-  const flightOption = byId("color-by").querySelector('option[value="flight"]');
-  flightOption.disabled = !available;
-  if (!available && byId("color-by").value === "flight") byId("color-by").value = "categorical";
-  byId("flight-only").disabled = !available;
-  byId("dim-non-flying").disabled = !available;
-  byId("minimum-flight-percent").disabled = !available;
-  byId("flight-variance-threshold").disabled = !(available && variance);
-  byId("flight-help").textContent = variance
-    ? "Blank uses the saved flight decision. An override uses variance above the entered value. Unmeasured time does not count as flying."
-    : "This recording has flight decisions. A variance override requires recorded variance. Unmeasured time does not count as flying.";
-  applyFlightEmphasis(false);
-}
-
-function dimNonFlyingEnabled() {
-  const control = byId("dim-non-flying");
-  return !control.disabled && control.checked;
-}
-
-function applyFlightEmphasis(redraw = true) {
-  const enabled = dimNonFlyingEnabled();
-  trajectoryRenderer.setDimNonFlying(enabled, redraw && ["trajectory", "compare"].includes(currentView));
-  headingRenderer.dimNonFlying = enabled;
-  if (redraw && currentView === "heading") headingRenderer.draw(true);
-}
-
-function selectedCodes(key) {
-  const selected = filterChoices(key).filter(choice => choice.checked).map(choice => Number(choice.value));
-  return selected.length ? selected : [-1];
-}
-
-function numberValue(id, fallback = 0) {
-  const value = Number(byId(id)?.value);
-  return Number.isFinite(value) ? value : fallback;
-}
-
-function rangeValue(minId, maxId, fallback) {
-  let lo = liveMode && byId(minId)?.value === "" ? fallback[0] : numberValue(minId, fallback[0]);
-  let hi = liveMode && byId(maxId)?.value === "" ? fallback[1] : numberValue(maxId, fallback[1]);
-  if (lo > hi) [lo, hi] = [hi, lo];
-  return [lo, hi];
-}
-
-function observationWindows() {
-  return ["a", "b"].map((key, index) => {
-    let xmin = numberValue(`window-${key}-xmin`), xmax = numberValue(`window-${key}-xmax`);
-    let zmin = numberValue(`window-${key}-zmin`), zmax = numberValue(`window-${key}-zmax`);
-    if (xmin > xmax) [xmin, xmax] = [xmax, xmin];
-    if (zmin > zmax) [zmin, zmax] = [zmax, zmin];
-    return {name: `Window ${String.fromCharCode(65 + index)}`, xmin, xmax, zmin, zmax};
-  });
-}
-
-function collectState() {
-  const ranges = datasetHeader.ranges;
-  return {
-    filters: Object.fromEntries(["config", "scene", "vr", "fly", "folder"].map(key => [key, selectedCodes(key)])),
-    ranges: liveMode ? liveRangeFilters() : {
-      trial: rangeValue("trial-min", "trial-max", ranges.trial),
-      step: rangeValue("step-min", "step-max", ranges.step),
-      replicate: rangeValue("replicate-min", "replicate-max", ranges.replicate),
-      time: rangeValue("time-min", "time-max", [0, datasetHeader.playbackQuantiles?.median ?? ranges.time[1]]),
-      resultant: rangeValue("resultant-min", "resultant-max", ranges.resultant),
-      peak: rangeValue("peak-min", "peak-max", ranges.peakSpeed),
-      displacement: rangeValue("disp-min", "disp-max", ranges.displacement),
-      distance: rangeValue("distance-min", "distance-max", ranges.distance),
-    },
-    jumpThreshold: numberValue("jump-threshold"),
-    jumpBufferMs: numberValue("jump-buffer", 100),
-    minDisplacement: numberValue("min-displacement"),
-    edgeTrim: numberValue("edge-trim"),
-    groupBy: byId("group-by").value,
-    panelColumns: numberValue("panel-columns"),
-    overviewGrouping: byId("overview-grouping").value,
-    colorBy: byId("color-by").value,
-    pointBudget: numberValue("point-budget", 150000),
-    movingOnly: byId("moving-only").checked,
-    mirrorPool: byId("mirror-pool").checked,
-    mirrorRules: mirrorRules.map(rule => ({reference:Number(rule.reference), reflected:Number(rule.reflected),
-      groupBy: rule.groupBy || "config", axis: mirrorAxis, coordinate: mirrorCoordinate,
-      label: rule.label || ""})),
-    mirrorAxis,
-    mirrorCoordinate,
-    walkThreshold: numberValue("walk-threshold"),
-    binSize: numberValue("bin-size", 0),
-    gridOrigin: byId("grid-center-origin").checked ? "center" : "edge",
-    boundPercent: numberValue("bound-percent", 98),
-    angleSource: byId("angle-source").value,
-    statsUnit: byId("stats-unit").value,
-    polarR: [numberValue("polar-r-min", 0), numberValue("polar-r-max", 1)],
-    polarValidMin: numberValue("polar-valid-min", 0),
-    polarMode: byId("polar-mode").value,
-    roiReach: numberValue("roi-reach", 3),
-    roiNullProbability: Math.max(0, Math.min(1, optionalNumber("roi-null-probability") ?? .5)),
-    roiEntered: byId("roi-entered").checked,
-    roiTrim: byId("roi-trim").checked,
-    flightOnly: !byId("flight-only").disabled && byId("flight-only").checked,
-    dimNonFlying: dimNonFlyingEnabled(),
-    minimumFlightPercent: Math.min(100, Math.max(0, optionalNumber("minimum-flight-percent") ?? 80)),
-    flightVarianceThreshold: byId("flight-variance-threshold").disabled
-      ? null : optionalNumber("flight-variance-threshold"),
-    ringEnabled: byId("ring-enabled").checked,
-    ringContext: byId("ring-context").checked,
-    ringMatch: byId("ring-match").value,
-    rings: rings.map(ring => ({...ring})),
-    labels: displayNames,
-    playbackPercentile: byId("playback-cap").value,
-    headingMode: byId("heading-mode").value,
-    headingBin: numberValue("heading-bin", 2),
-    transitionSplit: optionalNumber("transition-split"),
-    transitionAxis: byId("transition-axis").value,
-    showMarginals: byId("show-marginals").checked,
-    headingSectors: numberValue("heading-sectors", 36),
-    windows: observationWindows(),
-    windowsVisible: byId("window-show").checked,
-    lens: currentLens,
-    view: currentView,
-    panelOrders,
-    sampleSeed,
-  };
-}
-
-function persistState() {
-  if (!datasetHeader) return;
-  const state = collectState();
-  const url = new URL(location.href);
-  const params = url.searchParams;
-  if (liveMode) params.delete("source"); else params.set("source", datasetHeader.pattern);
-  params.set("group", state.groupBy); params.set("color", state.colorBy);
-  if (state.mirrorPool) params.set("mirror", "1"); else params.delete("mirror");
-  if (state.mirrorRules.length) params.set("mirrorRules", JSON.stringify(state.mirrorRules)); else params.delete("mirrorRules");
-  params.set("maxis", state.mirrorAxis); params.set("mline", state.mirrorCoordinate);
-  if (state.panelColumns) params.set("cols", state.panelColumns); else params.delete("cols");
-  if (state.binSize) params.set("bin", state.binSize); else params.delete("bin");
-  params.set("gcenter", state.gridOrigin === "edge" ? "0" : "1");
-  params.set("bound", state.boundPercent); params.set("angle", state.angleSource); params.set("unit", state.statsUnit);
-  params.set("pmode", state.polarMode);
-  params.set("pcap", state.playbackPercentile);
-  params.set("pscope", byId("playback-scope").value);
-  if (!liveMode || liveUnitsFixed) {
-    params.set("uscale", byId("unit-scale").value);
-    params.set("uname", byId("unit-name").value);
-  } else {
-    params.delete("uscale"); params.delete("uname");
-  }
-  params.set("figw", byId("fig-panel-width").value);
-  params.set("figh", byId("fig-panel-height").value);
-  params.set("pheight", byId("plot-host-height").value);
-  params.set("hmode", state.headingMode); params.set("hbin", state.headingBin); params.set("hsec", state.headingSectors);
-  params.set("windows", JSON.stringify(state.windows));
-  if (state.windowsVisible) params.set("wshow", "1"); else params.delete("wshow");
-  params.set("lens", currentLens);
-  params.set("view", currentView);
-  params.set("overview", state.overviewGrouping);
-  if (Object.keys(panelOrders).length) params.set("order", JSON.stringify(panelOrders));
-  else params.delete("order");
-  if (liveMode) {
-    const selected = Object.fromEntries(Object.entries(state.filters).filter(([key, codes]) =>
-      codes.length !== datasetHeader.categories[key].length).map(([key, codes]) =>
-      [key, codes.map(code => datasetHeader.categories[key][code]).filter(Boolean)]));
-    params.set("liveFilters", JSON.stringify(selected));
-    params.set("ranges", JSON.stringify(liveRanges()));
-  } else {
-    params.set("filters", JSON.stringify(state.filters));
-    params.set("ranges", JSON.stringify(state.ranges));
-  }
-  params.set("quality", JSON.stringify({
-    jumpThreshold: state.jumpThreshold, jumpBufferMs: state.jumpBufferMs,
-    minDisplacement: state.minDisplacement, edgeTrim: state.edgeTrim,
-    movingOnly: state.movingOnly, walkThreshold: state.walkThreshold,
-    roiReach: state.roiReach, roiNullProbability: state.roiNullProbability,
-    roiEntered: state.roiEntered, roiTrim: state.roiTrim,
-    flightOnly: state.flightOnly, minimumFlightPercent: state.minimumFlightPercent,
-    dimNonFlying: state.dimNonFlying,
-    flightVarianceThreshold: state.flightVarianceThreshold,
-    polarR: state.polarR, polarValidMin: state.polarValidMin,
-  }));
-  params.set("tw", byId("trajectory-width").value); params.set("topacity", byId("trajectory-opacity").value);
-  params.set("hmetric", byId("heat-metric").value); params.set("hscale", byId("heat-scale").value);
-  params.set("hrange", byId("heat-range-mode").value); params.set("hcmin", byId("heat-cmin").value); params.set("hcmax", byId("heat-cmax").value);
-  params.set("fmetric", byId("flow-metric").value); params.set("frange", byId("flow-range-mode").value);
-  params.set("fcmin", byId("flow-cmin").value); params.set("fcmax", byId("flow-cmax").value);
-  params.set("prate", byId("particle-rate").value); params.set("trail", byId("trail-length").value);
-  params.set("fspeed", byId("flow-speed").value); params.set("fvar", byId("flow-variability").value);
-  params.set("fcolor", byId("flow-color-mode").value); params.set("fvelocity", byId("flow-velocity-mode").value);
-  if (state.transitionSplit == null) params.delete("tsplit"); else params.set("tsplit", state.transitionSplit);
-  params.set("taxis", state.transitionAxis);
-  if (state.showMarginals) params.set("marginals", "1"); else params.delete("marginals");
-  params.set("toutcome", byId("transition-outcome").value); params.set("tdisplay", byId("transition-display").value);
-  params.set("tsupport", byId("transition-support").value);
-  if (state.ringEnabled) params.set("ring", "1"); else params.delete("ring");
-  if (state.ringContext) params.set("ringcontext", "1"); else params.set("ringcontext", "0");
-  params.set("rings", JSON.stringify(rings)); params.set("ringmatch", state.ringMatch);
-  history.replaceState(null, "", url);
-  saveMirrorPreferences();
+  syncQuickPills();
+  refreshActiveFilterPills();
 }
 
 function restoreViewStateFromUrl() {
   const params = new URLSearchParams(location.search);
   const values = {
-    "group-by": params.get("group"), "color-by": params.get("color"),
+    "coordinate-space": params.get("coord"),
+    "group-by": params.get("group"),
+    "color-by": params.get("color"),
     "overview-grouping": params.get("overview"),
-    "panel-columns": params.get("cols"), "bin-size": params.get("bin"),
-    "mirror-axis": params.get("maxis"), "mirror-coordinate": params.get("mline"),
-    "bound-percent": params.get("bound"), "angle-source": params.get("angle"),
+    "panel-columns": params.get("cols"),
+    "bin-size": params.get("bin"),
+    "mirror-axis": params.get("maxis"),
+    "mirror-coordinate": params.get("mline"),
+    "bound-percent": params.get("bound"),
+    "angle-source": params.get("angle"),
     "polar-mode": params.get("pmode"),
-    "stats-unit": params.get("unit"), "playback-cap": params.get("pcap"),
+    "stats-unit": params.get("unit"),
+    "playback-cap": params.get("pcap"),
     "playback-scope": params.get("pscope"),
-    "unit-scale": params.get("uscale"), "unit-name": params.get("uname"),
-    "fig-panel-width": params.get("figw"), "fig-panel-height": params.get("figh"),
+    "unit-scale": params.get("uscale"),
+    "unit-name": params.get("uname"),
+    "fig-panel-width": params.get("figw"),
+    "fig-panel-height": params.get("figh"),
     "plot-host-height": params.get("pheight"),
-    "heading-mode": params.get("hmode"), "heading-bin": params.get("hbin"),
-    "heading-sectors": params.get("hsec"), "trajectory-width": params.get("tw"),
-    "trajectory-opacity": params.get("topacity"), "heat-metric": params.get("hmetric"),
-    "heat-scale": params.get("hscale"), "heat-range-mode": params.get("hrange"),
-    "heat-cmin": params.get("hcmin"), "heat-cmax": params.get("hcmax"),
-    "flow-metric": params.get("fmetric"), "flow-range-mode": params.get("frange"),
-    "flow-cmin": params.get("fcmin"), "flow-cmax": params.get("fcmax"),
-    "particle-rate": params.get("prate"), "trail-length": params.get("trail"),
-    "flow-speed": params.get("fspeed"), "flow-variability": params.get("fvar"),
-    "flow-color-mode": params.get("fcolor"), "flow-velocity-mode": params.get("fvelocity"),
+    "heading-mode": params.get("hmode"),
+    "heading-bin": params.get("hbin"),
+    "heading-sectors": params.get("hsec"),
+    "trajectory-width": params.get("tw"),
+    "trajectory-opacity": params.get("topacity"),
+    "heat-metric": params.get("hmetric"),
+    "heat-scale": params.get("hscale"),
+    "heat-range-mode": params.get("hrange"),
+    "heat-cmin": params.get("hcmin"),
+    "heat-cmax": params.get("hcmax"),
+    "flow-metric": params.get("fmetric"),
+    "flow-range-mode": params.get("frange"),
+    "flow-cmin": params.get("fcmin"),
+    "flow-cmax": params.get("fcmax"),
+    "particle-rate": params.get("prate"),
+    "trail-length": params.get("trail"),
+    "flow-speed": params.get("fspeed"),
+    "flow-variability": params.get("fvar"),
+    "flow-color-mode": params.get("fcolor"),
+    "flow-velocity-mode": params.get("fvelocity"),
     "transition-split": params.get("tsplit"),
     "transition-axis": params.get("taxis"),
-    "transition-outcome": params.get("toutcome"), "transition-display": params.get("tdisplay"),
+    "transition-outcome": params.get("toutcome"),
+    "transition-display": params.get("tdisplay"),
     "transition-support": params.get("tsupport"),
   };
   if (liveMode) liveUnitsFixed = params.has("uscale") || params.has("uname");
-  for (const [id, value] of Object.entries(values)) if (value !== null && byId(id)) byId(id).value = value;
+  else if (params.has("uscale") || params.has("uname")) {
+    uiStore.userModifiedUnits = true;
+    uiStore.autoUnitsApplied = false;
+  }
+
+  for (const [id, value] of Object.entries(values)) {
+    const el = byId(id);
+    if (value !== null && el) {
+      el.value = value;
+      if (el.tagName === "SELECT" && el.selectedOptions?.[0]?.disabled) {
+        el.selectedIndex = 0;
+      }
+    }
+  }
   syncAngleSourceControls(byId("angle-source").value);
   byId("mirror-pool").checked = params.get("mirror") === "1" && !byId("mirror-pool").disabled;
   byId("grid-center-origin").checked = params.get("gcenter") !== "0";
   mirrorAxis = byId("mirror-axis").value === "z" ? "z" : "x";
   mirrorCoordinate = numberValue("mirror-coordinate", 0);
   byId("show-marginals").checked = params.get("marginals") === "1";
+
   try {
     const restoredRules = JSON.parse(params.get("mirrorRules") || "null");
     if (Array.isArray(restoredRules)) {
@@ -958,76 +870,133 @@ function restoreViewStateFromUrl() {
       if (mirrorRules.length) byId("mirror-pool").disabled = false;
       if (params.get("mirror") === "1") byId("mirror-pool").checked = true;
     }
-  } catch (_) { /* malformed mirror rules are ignored */ }
+  } catch (_) { /* ignore malformed */ }
+
   byId("window-show").checked = params.get("wshow") === "1";
   setDashboardView(params.get("view") || params.get("lens") || "trajectory", false);
+
   try {
     const restoredOrder = JSON.parse(params.get("order") || "{}");
     panelOrders = restoredOrder && typeof restoredOrder === "object" ? restoredOrder : {};
   } catch (_) { panelOrders = {}; }
+
   try {
     const restoredWindows = JSON.parse(params.get("windows") || "null");
-    if (Array.isArray(restoredWindows)) for (const [index, window] of restoredWindows.slice(0, 2).entries()) {
-      const key = index ? "b" : "a";
-      for (const bound of ["xmin", "xmax", "zmin", "zmax"]) if (window?.[bound] != null) byId(`window-${key}-${bound}`).value = window[bound];
+    if (Array.isArray(restoredWindows)) {
+      for (const [index, window] of restoredWindows.slice(0, 2).entries()) {
+        const key = index ? "b" : "a";
+        for (const bound of ["xmin", "xmax", "zmin", "zmax"]) {
+          if (window?.[bound] != null) byId(`window-${key}-${bound}`).value = window[bound];
+        }
+      }
     }
-  } catch (_) { /* malformed optional observation windows are ignored */ }
+  } catch (_) { /* ignore malformed */ }
+
   try {
     const filters = JSON.parse(params.get(liveMode ? "liveFilters" : "filters") || "{}");
     for (const [key, selected] of Object.entries(filters)) {
       if (!byId(`filter-${key}`) || !Array.isArray(selected)) continue;
-      setFilterSelection(key, liveMode
-        ? selected.map(label => datasetHeader.categories[key].indexOf(label)).filter(code => code >= 0)
-        : selected, false);
+      setFilterSelection(
+        key,
+        liveMode
+          ? selected.map(label => datasetHeader.categories[key].indexOf(label)).filter(code => code >= 0)
+          : selected,
+        false,
+      );
     }
-  } catch (_) { /* malformed optional URL state is ignored */ }
+  } catch (_) { /* ignore malformed */ }
+
   try {
     const ranges = JSON.parse(params.get("ranges") || "{}");
-    const ids = {
-      trial:["trial-min","trial-max"], step:["step-min","step-max"],
-      replicate:["replicate-min","replicate-max"], time:["time-min","time-max"],
-      resultant:["resultant-min","resultant-max"], peak:["peak-min","peak-max"],
-      displacement:["disp-min","disp-max"], distance:["distance-min","distance-max"],
-    };
     for (const [key, valuesForRange] of Object.entries(ranges)) {
-      if (!ids[key] || !Array.isArray(valuesForRange)) continue;
+      if (!RANGE_IDS[key] || !Array.isArray(valuesForRange)) continue;
       const integer = key === "trial" || key === "step" || key === "replicate";
-      if (valuesForRange[0] != null) byId(ids[key][0]).value = displayRangeBound(valuesForRange[0], integer, false);
-      if (valuesForRange[1] != null) byId(ids[key][1]).value = displayRangeBound(valuesForRange[1], integer, true);
       const control = rangeControls.get(key);
-      if (control) { control.low.value = valuesForRange[0]; control.high.value = valuesForRange[1]; control.redraw(); }
+      const digits = control?.digits ?? (integer ? 0 : 1);
+      if (valuesForRange[0] != null) byId(RANGE_IDS[key][0]).value = displayRangeBound(valuesForRange[0], integer, false, digits);
+      if (valuesForRange[1] != null) byId(RANGE_IDS[key][1]).value = displayRangeBound(valuesForRange[1], integer, true, digits);
+      if (control) {
+        control.low.value = valuesForRange[0];
+        control.high.value = valuesForRange[1];
+        control.redraw();
+      }
     }
-  } catch (_) { /* malformed optional URL state is ignored */ }
+  } catch (_) { /* ignore malformed */ }
+
   try {
     const quality = JSON.parse(params.get("quality") || "{}");
     byId("flight-only").checked = quality.flightOnly === true;
     byId("dim-non-flying").checked = quality.dimNonFlying === true;
     byId("minimum-flight-percent").value = quality.minimumFlightPercent ?? 80;
     byId("flight-variance-threshold").value = quality.flightVarianceThreshold ?? "";
-    const numbers = {jumpThreshold:"jump-threshold",jumpBufferMs:"jump-buffer",minDisplacement:"min-displacement",edgeTrim:"edge-trim",walkThreshold:"walk-threshold",roiReach:"roi-reach",roiNullProbability:"roi-null-probability",polarValidMin:"polar-valid-min"};
+    if (quality.excludeEmptyRigs != null) byId("exclude-empty-rigs").checked = Boolean(quality.excludeEmptyRigs);
+    if (quality.minSteeringVar != null) byId("min-steering-var").value = quality.minSteeringVar;
+    const numbers = {
+      jumpThreshold: "jump-threshold",
+      jumpBufferMs: "jump-buffer",
+      minDisplacement: "min-displacement",
+      edgeTrim: "edge-trim",
+      walkThreshold: "walk-threshold",
+      roiReach: "roi-reach",
+      roiNullProbability: "roi-null-probability",
+      polarValidMin: "polar-valid-min",
+    };
     for (const [key, id] of Object.entries(numbers)) if (quality[key] != null) byId(id).value = quality[key];
-    if (Array.isArray(quality.polarR)) { byId("polar-r-min").value = quality.polarR[0]; byId("polar-r-max").value = quality.polarR[1]; }
-    for (const [key, id] of Object.entries({movingOnly:"moving-only",roiEntered:"roi-entered",roiTrim:"roi-trim"})) if (quality[key] != null) byId(id).checked = !!quality[key];
-  } catch (_) { /* malformed optional URL state is ignored */ }
+    if (Array.isArray(quality.polarR)) {
+      byId("polar-r-min").value = quality.polarR[0];
+      byId("polar-r-max").value = quality.polarR[1];
+    }
+    for (const [key, id] of Object.entries({movingOnly: "moving-only", roiEntered: "roi-entered", roiTrim: "roi-trim"})) {
+      if (quality[key] != null) byId(id).checked = Boolean(quality[key]);
+    }
+  } catch (_) { /* ignore malformed */ }
+
+  if (params.has("solo")) {
+    const soloVal = Number(params.get("solo"));
+    uiStore.soloSegment = Number.isInteger(soloVal) && soloVal >= 0 ? soloVal : null;
+  }
+  try {
+    const excl = JSON.parse(params.get("excl") || "null");
+    if (Array.isArray(excl)) {
+      uiStore.excludedSegments = new Set(excl.map(Number).filter(n => Number.isInteger(n) && n >= 0));
+    }
+  } catch (_) { /* ignore malformed */ }
+
   byId("ring-enabled").checked = params.get("ring") === "1";
   byId("ring-context").checked = params.get("ringcontext") !== "0";
   byId("ring-match").value = params.get("ringmatch") || "any";
   try {
     const restored = JSON.parse(params.get("rings") || "null");
-    if (Array.isArray(restored)) rings = restored.map(ring => ({x:Number(ring.x)||0,z:Number(ring.z)||0,r:Math.max(.01,Number(ring.r)||3)}));
+    if (Array.isArray(restored)) {
+      rings = restored.map(ring => ({
+        x: Number(ring.x) || 0,
+        z: Number(ring.z) || 0,
+        r: Math.max(0.01, Number(ring.r) || 3),
+      }));
+    }
   } catch (_) { /* retain safe default */ }
+
   applyDisplayUnits(false);
   applyPlotHostHeight(false);
   syncQuickPills();
 }
 
 const scopeProducts = {
-  layout: [], trajectory: ["trajectory"], playback: ["heading"], heading: ["heading"],
-  polar: ["polar"], spatial: ["heatmap", "direction", "transition"],
-  heatmap: ["heatmap"], direction: ["direction"], overview: ["trajectory", "heatmap", "direction", "polar"],
+  layout: [],
+  trajectory: ["trajectory"],
+  playback: ["heading"],
+  heading: ["heading"],
+  polar: ["polar"],
+  spatial: ["heatmap", "direction", "transition"],
+  heatmap: ["heatmap"],
+  direction: ["direction"],
+  overview: ["trajectory", "heatmap", "direction", "polar"],
   overviewPreview: ["heatmap", "direction"],
-  color: ["trajectory", "polar", "heading"], sample: ["trajectory", "polar", "heading"],
-  metrics: ["metrics"], roi: ["roi"], diagnostics: ["diagnostics"],
+  color: ["trajectory", "polar", "heading"],
+  sample: ["trajectory", "polar", "heading"],
+  metrics: ["metrics"],
+  roi: ["roi"],
+  diagnostics: ["diagnostics"],
   background: ["polar", "heading", "metrics", "roi", "windows"],
   statistics: ["polar", "metrics", "roi", "statistics"],
   transition: ["transition"],
@@ -1038,18 +1007,18 @@ const scopeProducts = {
 let computeTimer = null;
 let scheduledScope = null;
 let scheduledExtra = {};
+
 function scheduleCompute(scope = "full", delay = 0, extra = {}) {
   if (!workerReady || !datasetHeader) return;
   if (scope !== "report") cancelPendingReport();
   clearTimeout(computeTimer);
-  // A newer interaction replaces a pending request. Merging stale scopes made
-  // small filter changes quietly expand back into an all-view rebuild.
   scheduledScope = scope;
   scheduledExtra = {...extra};
   computeTimer = setTimeout(() => {
     const chosenScope = scheduledScope || "full";
     const chosenExtra = scheduledExtra;
-    scheduledScope = null; scheduledExtra = {};
+    scheduledScope = null;
+    scheduledExtra = {};
     queueCompute(chosenScope, chosenExtra);
   }, delay);
 }
@@ -1059,47 +1028,72 @@ let deferredStatisticsTimer = null;
 
 function scopeForCurrentView() {
   return {
-    trajectory: "trajectory", occupancy: "heatmap", direction: "direction",
-    polar: "polar", compare: "overview", transitions: "transition",
-    roi: "roi", windows: "windows", heading: "heading", metrics: "metrics",
-    statistics: "statistics", diagnostics: "diagnostics",
+    trajectory: "trajectory",
+    occupancy: "heatmap",
+    direction: "direction",
+    polar: "polar",
+    compare: "overview",
+    transitions: "transition",
+    roi: "roi",
+    windows: "windows",
+    heading: "heading",
+    metrics: "metrics",
+    statistics: "statistics",
+    diagnostics: "diagnostics",
   }[currentView] || "trajectory";
 }
 
 function invalidateDerivedProducts() {
   cancelPendingReport();
-  latestRequest += 1; pendingCompute = null;
-  for (const key of ["trajectory", "heatmap", "direction", "polar", "heading",
-    "metrics", "roi", "statistics", "transition", "windows"]) delete products[key];
+  latestRequest += 1;
+  pendingCompute = null;
+  for (const key of [
+    "trajectory", "heatmap", "direction", "polar", "heading",
+    "metrics", "roi", "statistics", "transition", "windows",
+  ]) {
+    delete products[key];
+  }
   byId("download-choice-button").disabled = true;
-  byId("roi-choice-summary").textContent = "Target counts will refresh for the current filters when Targets is opened.";
-  byId("statistics-content").innerHTML = '<div class="analysis-empty">Statistics will refresh after 16 seconds of inactivity, or immediately when this view is opened.</div>';
-  byId("windows-content").innerHTML = '<div class="analysis-empty">Window summaries will refresh in the background, or immediately when this view is opened.</div>';
+  byId("roi-choice-summary").textContent = "Refreshing target counts for the active subset…";
+  byId("statistics-content").innerHTML = '<div class="analysis-empty">Refreshing inferential statistics and summary tables…</div>';
+  byId("windows-content").innerHTML = '<div class="analysis-empty">Refreshing spatial window summaries…</div>';
 }
 
 function invalidateCurtainProducts() {
   cancelPendingReport();
   clearTimeout(computeTimer);
-  scheduledScope = null; scheduledExtra = {};
+  scheduledScope = null;
+  scheduledExtra = {};
   pendingCompute = null;
   latestRequest += 1;
-  clearTimeout(deferredAnalysisTimer); clearTimeout(deferredStatisticsTimer);
-  for (const key of ["heatmap", "direction", "polar", "heading", "metrics",
-    "roi", "statistics", "transition", "windows"]) delete products[key];
+  clearTimeout(deferredAnalysisTimer);
+  clearTimeout(deferredStatisticsTimer);
+  for (const key of [
+    "heatmap", "direction", "polar", "heading", "metrics",
+    "roi", "statistics", "transition", "windows",
+  ]) {
+    delete products[key];
+  }
   byId("download-choice-button").disabled = true;
   byId("roi-choice-summary").textContent = "Open Targets to calculate counts for the current curtain and filters.";
   byId("statistics-content").innerHTML = '<div class="analysis-empty">Open Statistics to calculate inference for the current curtain and filter intersection.</div>';
   byId("windows-content").innerHTML = '<div class="analysis-empty">Open Windows to calculate summaries for the current curtain and filter intersection.</div>';
 }
 
+// Bug #15 fix: Cut background / statistics idle delay from 16–75s down to 160–400ms
 function armDeferredAnalysis() {
-  clearTimeout(deferredAnalysisTimer); clearTimeout(deferredStatisticsTimer);
-  const panels = Math.max(1, Number(lastSummary?.panels)
-    || (byId("group-by")?.value === "config" && byId("mirror-pool")?.checked
-      ? datasetHeader?.categories?.mirrorConfig?.length
-      : datasetHeader?.categories?.[byId("group-by")?.value]?.length) || 1);
-  const analysisDelay = panels > 8 ? 35000 : (panels > 4 ? 18000 : 8000);
-  const statisticsDelay = panels > 8 ? 75000 : (panels > 4 ? 36000 : 16000);
+  clearTimeout(deferredAnalysisTimer);
+  clearTimeout(deferredStatisticsTimer);
+  const panels = Math.max(
+    1,
+    Number(lastSummary?.panels)
+      || (byId("group-by")?.value === "config" && byId("mirror-pool")?.checked
+        ? datasetHeader?.categories?.mirrorConfig?.length
+        : datasetHeader?.categories?.[byId("group-by")?.value]?.length)
+      || 1,
+  );
+  const analysisDelay = panels > 8 ? 280 : 160;
+  const statisticsDelay = panels > 8 ? 400 : 220;
   deferredAnalysisTimer = setTimeout(() => {
     scheduleCompute("background", 0, {quiet: true});
   }, analysisDelay);
@@ -1113,13 +1107,20 @@ function scheduleDataUpdate(delay = 0) {
   invalidateDerivedProducts();
   scheduleCompute(scopeForCurrentView(), delay);
   armDeferredAnalysis();
+  refreshActiveFilterPills();
 }
 
 function queueCompute(scope, extra = {}) {
   const requestId = ++latestRequest;
   pendingCompute = {type: "compute", requestId, state: collectState(), scope, ...extra};
   if (!extra.liveRefresh) persistState();
-  if (!extra.quiet && !extra.liveRefresh) setStatus("working", scope === "full" ? "Updating analysis" : "Refreshing view", "The retained table is running in a browser worker; the page remains interactive.");
+  if (!extra.quiet && !extra.liveRefresh) {
+    setStatus(
+      "working",
+      scope === "full" ? "Updating analysis" : "Refreshing view",
+      "The retained table is running in a browser worker; the page remains interactive.",
+    );
+  }
   flushCompute();
   return requestId;
 }
@@ -1143,14 +1144,19 @@ function cancelPendingReport() {
 
 function flushCompute() {
   if (!workerReady || workerBusy || !pendingCompute) return;
-  const message = pendingCompute; pendingCompute = null; workerBusy = true;
+  const message = pendingCompute;
+  pendingCompute = null;
+  workerBusy = true;
   worker.postMessage(message);
 }
 
 const panelPlotSpecs = [
-  ["trajectory", "trajectory-plot"], ["heatmap", "heatmap-plot"],
-  ["direction", "direction-plot"], ["transition", "transition-plot"],
-  ["polar", "polar-plot"], ["heading", "heading-plot"],
+  ["trajectory", "trajectory-plot"],
+  ["heatmap", "heatmap-plot"],
+  ["direction", "direction-plot"],
+  ["transition", "transition-plot"],
+  ["polar", "polar-plot"],
+  ["heading", "heading-plot"],
 ];
 
 function sizePanelPlot(host, product) {
@@ -1168,16 +1174,16 @@ function sizePanelPlot(host, product) {
     const baseH = Math.max(420, Number(explicitHeight) || 720);
     gridHeight = rows <= 2 ? baseH : Math.round(rows * Math.max(320, baseH / 2));
   } else if (isCompare) {
-    const compareAvailable = Math.max(520, innerHeight - 134);
+    const compareAvailable = Math.max(520, innerHeight - 126);
     const quadHeight = Math.max(250, Math.floor((compareAvailable - 14) / 2));
     gridHeight = rows <= 2 ? quadHeight : Math.round(rows * Math.max(240, quadHeight / 2));
   } else {
-    const chrome = isHeading ? 150 : (host.id === "trajectory-plot" ? 174 : 162);
-    const available = Math.max(520, innerHeight - chrome);
+    const chrome = isHeading ? 142 : (host.id === "trajectory-plot" ? 164 : 152);
+    const available = Math.max(500, innerHeight - chrome);
     if (rows <= 2) {
       gridHeight = available;
     } else {
-      const rowHeight = Math.round(Math.max(340, Math.min(440, available / 2)));
+      const rowHeight = Math.round(Math.max(330, Math.min(430, available / 2)));
       gridHeight = rows * rowHeight;
     }
   }
@@ -1197,35 +1203,35 @@ function updatePanelGridSizing() {
 
 function updateColumns() {
   const columns = numberValue("panel-columns");
-  for (const value of Object.values(products)) if (value && typeof value === "object" && "columns" in value) value.columns = columns;
+  for (const value of Object.values(products)) {
+    if (value && typeof value === "object" && "columns" in value) value.columns = columns;
+  }
   updatePanelGridSizing();
-  for (const renderer of [...spatialRenderers, polarRenderer, headingRenderer]) renderer.setColumns?.(columns);
+  for (const renderer of [...spatialRenderers, polarRenderer, headingRenderer]) {
+    renderer?.setColumns?.(columns);
+  }
   requestAnimationFrame(updatePanelGridSizing);
   persistState();
 }
 
-function optionalNumber(id) {
-  const text = byId(id)?.value;
-  if (text === "" || text == null) return null;
-  const value = Number(text);
-  return Number.isFinite(value) ? value : null;
-}
-
 function applyHeatmapVisuals() {
-  if (!heatmapRenderer.data) return;
+  if (!heatmapRenderer?.data) return;
   heatmapRenderer.setMetricScale(
-    byId("heat-metric").value, byId("heat-scale").value,
+    byId("heat-metric").value,
+    byId("heat-scale").value,
     byId("heat-range-mode").value,
-    optionalNumber("heat-cmin"), optionalNumber("heat-cmax"),
+    optionalNumber("heat-cmin"),
+    optionalNumber("heat-cmax"),
   );
 }
 
 function applyDirectionVisuals() {
-  if (!directionRenderer.data) return;
+  if (!directionRenderer?.data) return;
   directionRenderer.setVisualOptions({
     metric: byId("flow-metric").value,
     clipMode: byId("flow-range-mode").value,
-    clipMin: optionalNumber("flow-cmin"), clipMax: optionalNumber("flow-cmax"),
+    clipMin: optionalNumber("flow-cmin"),
+    clipMax: optionalNumber("flow-cmax"),
     particleRate: numberValue("particle-rate", 1),
     trailLength: numberValue("trail-length", 1),
     speed: numberValue("flow-speed", 1),
@@ -1236,22 +1242,15 @@ function applyDirectionVisuals() {
 }
 
 function applyTransitionVisuals() {
-  if (!transitionRenderer.data) return;
+  if (!transitionRenderer?.data) return;
   transitionRenderer.setVisualOptions({
     outcome: byId("transition-outcome").value,
     display: byId("transition-display").value,
     minimumSupport: numberValue("transition-support", 5),
     split: optionalNumber("transition-split"),
     pathWidth: numberValue("transition-path-width", 1.4),
-    pathOpacity: numberValue("transition-path-opacity", .42),
+    pathOpacity: numberValue("transition-path-opacity", 0.42),
   });
-}
-
-function formatP(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "—";
-  if (number < .001) return "<.001";
-  return number.toFixed(3).replace(/^0/, "");
 }
 
 function compactLetters(count, tests = []) {
@@ -1281,32 +1280,37 @@ function compactLetters(count, tests = []) {
 function renderStatistics(data) {
   const host = byId("statistics-content");
   const metricLabels = {
-    distance: "Distance walked", displacement: "Net displacement",
-    speed: "Median velocity", tortuosity: "Local tortuosity",
+    distance: "Distance walked",
+    displacement: "Net displacement",
+    speed: "Median velocity",
+    tortuosity: "Local tortuosity",
   };
   const metricCards = data.metrics.map(result => {
     const letters = compactLetters(data.panels.length, result.pairwise);
-    const significant = result.pairwise.filter(test => Number(test.adjustedP) < .05);
-    const rows = significant.length ? significant.map(test => `
-      <tr><td>${escapeHtml(data.panels[test.first])}</td><td>${escapeHtml(data.panels[test.second])}</td>
-      <td><span class="stat-pill significant">${formatP(test.adjustedP)}</span></td></tr>`).join("")
+    const significant = result.pairwise.filter(test => Number(test.adjustedP) < 0.05);
+    const rows = significant.length
+      ? significant.map(test => `
+        <tr><td>${escapeHtml(data.panels[test.first])}</td><td>${escapeHtml(data.panels[test.second])}</td>
+        <td><span class="stat-pill significant">${formatP(test.adjustedP)}</span></td></tr>`).join("")
       : `<tr><td colspan="3">No Holm-adjusted pairwise differences at α = .05.</td></tr>`;
     return `<article class="statistics-card"><h3>${escapeHtml(metricLabels[result.metric] || result.metric)}</h3>
       <small>Kruskal–Wallis H(${result.omnibus.df}) = ${formatNumber(result.omnibus.h, 1)} · p ${formatP(result.omnibus.p)} · groups ${letters.join(" / ")} · n ${result.counts.join(" / ")}</small>
       <table><thead><tr><th>Panel</th><th>Panel</th><th>Holm p</th></tr></thead><tbody>${rows}</tbody></table></article>`;
   }).join("");
   const circularLetters = compactLetters(data.panels.length, data.circularPairwise);
-  const rayleighRows = data.rayleigh.map(result => `<tr><td>${escapeHtml(data.panels[result.panel])}</td><td>${result.p < .05 ? escapeHtml(circularLetters[result.panel]) : "—"}</td><td>${formatNumber(result.n, 0)}</td><td>${formatNumber(result.angle, 1)}°</td><td>${formatNumber(result.r, 1)}</td><td><span class="stat-pill ${result.p < .05 ? "significant" : ""}">${formatP(result.p)}${result.p < .001 ? " ***" : result.p < .01 ? " **" : result.p < .05 ? " *" : ""}</span></td></tr>`).join("");
-  const circularRows = (data.circularPairwise || []).map(test => `<tr><td>${escapeHtml(data.panels[test.first])}</td><td>${escapeHtml(data.panels[test.second])}</td><td>${formatNumber(test.difference, 1)}°</td><td><span class="stat-pill ${test.adjustedP < .05 ? "significant" : ""}">${test.comparable === false ? "not directional" : formatP(test.adjustedP)}</span></td></tr>`).join("");
+  // Bug #14 fix: format Rayleigh R to 2 decimals via formatResultantR (never round 0.96 -> 1)
+  const rayleighRows = data.rayleigh.map(result => `<tr><td>${escapeHtml(data.panels[result.panel])}</td><td>${result.p < 0.05 ? escapeHtml(circularLetters[result.panel]) : "—"}</td><td>${formatNumber(result.n, 0)}</td><td>${formatNumber(result.angle, 1)}°</td><td>${formatResultantR(result.r, 2)}</td><td><span class="stat-pill ${result.p < 0.05 ? "significant" : ""}">${formatP(result.p)}${result.p < 0.001 ? " ***" : result.p < 0.01 ? " **" : result.p < 0.05 ? " *" : ""}</span></td></tr>`).join("");
+  const circularRows = (data.circularPairwise || []).map(test => `<tr><td>${escapeHtml(data.panels[test.first])}</td><td>${escapeHtml(data.panels[test.second])}</td><td>${formatNumber(test.difference, 1)}°</td><td><span class="stat-pill ${test.adjustedP < 0.05 ? "significant" : ""}">${test.comparable === false ? "not directional" : formatP(test.adjustedP)}</span></td></tr>`).join("");
   const audit = lastSummary?.filterAudit || [];
   const sourceRows = Math.max(1, Number(audit[0]?.rows) || 1);
   const sourceSegments = Math.max(1, Number(audit[0]?.segments) || 1);
   const auditRows = audit.map((stage, index) => {
     const previous = audit[Math.max(0, index - 1)] || stage;
-    const rows = Number(stage.rows) || 0, segments = Number(stage.segments) || 0;
+    const rows = Number(stage.rows) || 0;
+    const segments = Number(stage.segments) || 0;
     const removed = index ? Math.max(0, (Number(previous.rows) || 0) - rows) : 0;
-    const retained = Math.max(0, Math.min(100, rows / sourceRows * 100));
-    const replicateRetained = Math.max(0, Math.min(100, segments / sourceSegments * 100));
+    const retained = Math.max(0, Math.min(100, (rows / sourceRows) * 100));
+    const replicateRetained = Math.max(0, Math.min(100, (segments / sourceSegments) * 100));
     return `<tr title="${escapeHtml(`${stage.label}: ${stage.detail || "Applied"}`)}"><td><b>${escapeHtml(stage.label)}</b><small>${escapeHtml(stage.detail || "Applied")}</small></td>
       <td>${formatCount(segments)} / ${formatCount(sourceSegments)}<small>${formatNumber(replicateRetained, 1)}%</small></td>
       <td>${formatCount(rows)} / ${formatCount(sourceRows)}<small>${formatNumber(retained, 1)}%</small></td>
@@ -1320,6 +1324,7 @@ function renderStatistics(data) {
     <table><thead><tr><th>Panel</th><th>Group</th><th>n</th><th>Mean</th><th>R</th><th>Rayleigh p</th></tr></thead><tbody>${rayleighRows}</tbody></table>
     <table><thead><tr><th>Panel</th><th>Panel</th><th>Δ mean</th><th>Holm p</th></tr></thead><tbody>${circularRows || '<tr><td colspan="4">At least two directional panels are needed.</td></tr>'}</tbody></table></article>
     <article class="statistics-card"><h3>Method</h3><small>${escapeHtml(data.method)}</small><p class="control-note">Inferential work is calculated on demand in the browser worker, so trajectory interaction and playback remain responsive.</p></article>${auditCard}</div>`;
+  inspectorTable?.renderSummaryTable(data);
 }
 
 function renderChoiceSummary(roi) {
@@ -1342,14 +1347,19 @@ function exportChoiceCounts() {
   if (loadingDataset) return;
   const roi = products.roi;
   if (!roi?.choice?.length) return;
-  const columns = ["panel", "total", "left", "right", "ambiguous", "neither", "informative",
+  const columns = [
+    "panel", "total", "left", "right", "ambiguous", "neither", "informative",
     "leftReached", "rightReached", "bothReached", "noTargets", "rightFraction",
-    "nullProbability", "pValue", "adjustedP", "ciLow", "ciHigh"];
+    "nullProbability", "pValue", "adjustedP", "ciLow", "ciHigh",
+  ];
   const cell = value => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const rows = roi.choice.map(item => columns.map(key => cell(key === "panel"
-    ? roi.panelNames?.[item.panel] : (Number.isFinite(item[key]) ? item[key] : ""))).join(","));
-  downloadBlob(new Blob([[columns.join(","), ...rows].join("\r\n")], {type: "text/csv;charset=utf-8"}),
-    `daarideepa-target-counts-${new Date().toISOString().slice(0, 10)}.csv`);
+    ? roi.panelNames?.[item.panel]
+    : (Number.isFinite(item[key]) ? item[key] : ""))).join(","));
+  downloadBlob(
+    new Blob([[columns.join(","), ...rows].join("\r\n")], {type: "text/csv;charset=utf-8"}),
+    `daarideepa-target-counts-${new Date().toISOString().slice(0, 10)}.csv`,
+  );
 }
 
 function renderWindows(data) {
@@ -1357,152 +1367,61 @@ function renderWindows(data) {
   const cards = data.panels.map((panelName, panel) => {
     const summaries = data.summaries.filter(item => item.panel === panel);
     const inference = data.paired.find(item => item.panel === panel);
-    const rows = summaries.map(item => `<tr><td>${escapeHtml(data.windows[item.window].name)}</td><td>${formatCount(item.segments)}</td><td>${formatNumber(item.seconds, 1)}</td><td>${formatNumber(item.distance, 1)}</td><td>${formatNumber(item.angle, 1)}° / ${formatNumber(item.r, 1)}</td></tr>`).join("");
+    const rows = summaries.map(item => `<tr><td>${escapeHtml(data.windows[item.window].name)}</td><td>${formatCount(item.segments)}</td><td>${formatNumber(item.seconds, 1)}</td><td>${formatNumber(item.distance, 1)}</td><td>${formatNumber(item.angle, 1)}° / ${formatResultantR(item.r, 2)}</td></tr>`).join("");
     return `<article class="statistics-card"><h3>${escapeHtml(panelName)}</h3><small>Totals inside each editable spatial rectangle.</small>
       <table><thead><tr><th>Window</th><th>Segments</th><th>Seconds</th><th>Path</th><th>Direction / R</th></tr></thead><tbody>${rows}</tbody></table>
-      <p class="control-note">Paired residence p <span class="stat-pill ${inference?.residence?.p < .05 ? "significant" : ""}">${formatP(inference?.residence?.p)}</span> · paired path p <span class="stat-pill ${inference?.distance?.p < .05 ? "significant" : ""}">${formatP(inference?.distance?.p)}</span></p></article>`;
+      <p class="control-note">Paired residence p <span class="stat-pill ${inference?.residence?.p < 0.05 ? "significant" : ""}">${formatP(inference?.residence?.p)}</span> · paired path p <span class="stat-pill ${inference?.distance?.p < 0.05 ? "significant" : ""}">${formatP(inference?.distance?.p)}</span></p></article>`;
   }).join("");
   host.innerHTML = `<div class="statistics-grid">${cards}<article class="statistics-card"><h3>Window geometry</h3>
     <table><thead><tr><th>Window</th><th>X</th><th>Z</th></tr></thead><tbody>${data.windows.map(window => `<tr><td>${escapeHtml(window.name)}</td><td>${formatNumber(window.xmin, 1)} to ${formatNumber(window.xmax, 1)}</td><td>${formatNumber(window.zmin, 1)} to ${formatNumber(window.zmax, 1)}</td></tr>`).join("")}</tbody></table><p class="control-note">${escapeHtml(data.method)}</p></article></div>`;
 }
 
-function playbackMode() {
-  return byId("playback-scope").value || "all";
-}
-
-function populatePlaybackSegments() {
-  const select = byId("playback-trial");
-  const previous = Number(select.value);
-  select.replaceChildren();
-  for (const item of visibleSegmentOptions) {
-    select.add(new Option(`${item.label} · ${formatNumber(item.duration, 1)} s`, String(item.code)));
-  }
-  const next = visibleSegmentOptions.some(item => item.code === previous)
-    ? previous : visibleSegmentOptions[0]?.code;
-  if (next != null) select.value = String(next);
-  updatePlaybackScope();
-}
-
-function selectedSegmentOption() {
-  const code = Number(byId("playback-trial").value);
-  return visibleSegmentOptions.find(item => item.code === code) || null;
-}
-
-function sequentialSegmentIndex() {
-  if (!visibleSegmentOptions.length) return 0;
-  return Math.max(0, Math.min(
-    visibleSegmentOptions.length - 1,
-    Math.round(numberValue("time-scrubber", 0)),
-  ));
-}
-
-function updatePlaybackLimit(summary = currentDurationSummary) {
-  if (summary) currentDurationSummary = summary;
-  if (!datasetHeader) return;
-  const mode = playbackMode();
-  const scrubber = byId("time-scrubber");
-  if (mode === "sequential") {
-    const count = Math.max(1, visibleSegmentOptions.length);
-    scrubber.min = 0;
-    scrubber.max = count - 1;
-    scrubber.step = 1;
-    if (Number(scrubber.value) > count - 1) scrubber.value = count - 1;
-    byId("time-output").title = "Accumulate in experiment order: each VR in turn, then replicate → trial → step";
-    byId("playback-cap").disabled = true;
-    return;
-  }
-  byId("playback-cap").disabled = false;
-  scrubber.min = 0;
-  scrubber.step = 0.001;
-  const single = mode === "single";
-  const selected = selectedSegmentOption();
-  const key = byId("playback-cap").value === "99" ? "p99"
-    : (byId("playback-cap").value === "max" ? "max" : "p95");
-  const maximum = Math.max(.001, single && selected
-    ? Number(selected.duration) || .001
-    : Number(currentDurationSummary?.[key] ?? datasetHeader.playbackQuantiles?.[key] ?? datasetHeader.playbackMax) || .001);
-  scrubber.max = maximum;
-  if (Number(scrubber.value) > maximum) scrubber.value = maximum;
-  byId("time-output").title = single && selected
-    ? `Exact duration of ${selected.label}`
-    : `${key.toUpperCase()} of visible segment durations`;
-}
-
-function updatePlaybackScope() {
-  const mode = playbackMode();
-  const single = mode === "single";
-  const sequential = mode === "sequential";
-  const select = byId("playback-trial");
-  select.disabled = !(single || sequential) || !visibleSegmentOptions.length;
-  byId("trial-prev").disabled = !(single || sequential) || visibleSegmentOptions.length < 2;
-  byId("trial-next").disabled = !(single || sequential) || visibleSegmentOptions.length < 2;
-  if (sequential && visibleSegmentOptions.length) {
-    const index = sequentialSegmentIndex();
-    const option = visibleSegmentOptions[index];
-    if (option) select.value = String(option.code);
-  }
-  updatePlaybackLimit();
-  updatePlaybackTime();
-}
-
-function stepPlaybackSegment(delta) {
-  if (!visibleSegmentOptions.length) return;
-  if (playbackMode() === "sequential") {
-    const count = visibleSegmentOptions.length;
-    const next = (sequentialSegmentIndex() + delta + count) % count;
-    byId("time-scrubber").value = next;
-    byId("playback-trial").value = String(visibleSegmentOptions[next].code);
-    playbackActive = true;
-    updatePlaybackScope();
-    return;
-  }
-  const current = visibleSegmentOptions.findIndex(item => item.code === Number(byId("playback-trial").value));
-  const next = (Math.max(0, current) + delta + visibleSegmentOptions.length) % visibleSegmentOptions.length;
-  byId("playback-trial").value = String(visibleSegmentOptions[next].code);
-  byId("time-scrubber").value = 0;
-  updatePlaybackScope();
-}
-
 function renderProducts(incoming, summary, quiet = false) {
   lastSummary = summary;
   Object.assign(products, incoming);
+  if (liveMode) {
+    document.body.dataset.liveEmpty = String(!(datasetHeader?.counts?.retainedRows > 0));
+  }
   if (!quiet) {
     datasetSummary(summary);
-    renderFilterAudit(summary.filterAudit || []);
+    renderFilterAudit(summary.filterAudit || [], byId, formatNumber);
     if (summary.segmentOptions) {
-      visibleSegmentOptions = summary.segmentOptions;
-      populatePlaybackSegments();
+      playback.populatePlaybackSegments(summary.segmentOptions);
     }
-    updatePlaybackLimit(summary.durationSummary);
+    playback.updatePlaybackLimit(summary.durationSummary);
     if (summary.panelKeys) renderPanelOrder(summary.panelKeys);
+    inspectorTable?.renderSummaryTable(products.statistics || null);
   }
-  const preserve = !!sharedView && (recipeViewportPending || (liveMode ? liveViewFixed : !newDataset));
-  if (incoming.trajectory) {
+  const preserve = Boolean(sharedView) && (recipeViewportPending || (liveMode ? liveViewFixed : !newDataset));
+  if (incoming.trajectory && trajectoryRenderer) {
     incoming.trajectory.columns = numberValue("panel-columns");
     trajectoryRenderer.setData(incoming.trajectory, preserve);
-    trajectoryRenderer.setLineStyle(numberValue("trajectory-width", 1.1), numberValue("trajectory-opacity", .5));
+    trajectoryRenderer.setLineStyle(numberValue("trajectory-width", 1.1), numberValue("trajectory-opacity", 0.5));
     trajectoryRenderer.setObservationWindows(byId("window-show").checked ? observationWindows() : []);
-    updatePlaybackScope();
+    playback.updatePlaybackScope();
     if (preserve) trajectoryRenderer.setView(sharedView, false);
     else sharedView = {...trajectoryRenderer.view};
     syncView(sharedView, trajectoryRenderer);
     updateTrajectorySummary(applyLocalRingObserver(false));
+    if (uiStore.soloSegment != null || uiStore.pinnedSegment != null) {
+      inspectorTable?.highlightSegmentOnPaths(uiStore.pinnedSegment);
+    }
   }
-  if (incoming.heatmap) {
+  if (incoming.heatmap && heatmapRenderer) {
     incoming.heatmap.columns = numberValue("panel-columns");
-    heatmapRenderer.setData(incoming.heatmap, liveMode ? preserve || !!incoming.trajectory : !!sharedView);
+    heatmapRenderer.setData(incoming.heatmap, liveMode ? preserve || Boolean(incoming.trajectory) : Boolean(sharedView));
     if (liveMode && !preserve && !incoming.trajectory) syncView(heatmapRenderer.view, heatmapRenderer);
     applyHeatmapVisuals();
     if (sharedView) heatmapRenderer.setView(sharedView, false);
   }
-  if (incoming.direction) {
+  if (incoming.direction && directionRenderer) {
     incoming.direction.columns = numberValue("panel-columns");
-    directionRenderer.setData(incoming.direction, liveMode ? preserve || !!incoming.trajectory || !!incoming.heatmap : !!sharedView);
+    directionRenderer.setData(incoming.direction, liveMode ? preserve || Boolean(incoming.trajectory) || Boolean(incoming.heatmap) : Boolean(sharedView));
     if (liveMode && !preserve && !incoming.trajectory && !incoming.heatmap) syncView(directionRenderer.view, directionRenderer);
     applyDirectionVisuals();
     if (sharedView) directionRenderer.setView(sharedView, false);
   }
-  if (incoming.polar) {
+  if (incoming.polar && polarRenderer) {
     incoming.polar.columns = numberValue("panel-columns");
     if (currentView === "polar" || currentView === "compare") polarRenderer.setData(incoming.polar);
     else polarRenderer.data = incoming.polar;
@@ -1511,53 +1430,62 @@ function renderProducts(incoming, summary, quiet = false) {
       ? "Circular density of all retained headings in the selected trial-time window"
       : `${formatCount(incoming.polar.units)} ${byId("stats-unit").value === "animal" ? "animal" : "replicate"} resultants retained by the quality gates`;
   }
-  if (incoming.heading) {
+  if (incoming.heading && headingRenderer) {
     incoming.heading.columns = numberValue("panel-columns");
     if (currentView === "heading") headingRenderer.setData(incoming.heading);
     else headingRenderer.data = incoming.heading;
   }
-  if (incoming.metrics) {
+  if (incoming.metrics && metricsRenderer) {
     if (currentView === "metrics") metricsRenderer.setData(incoming.metrics);
     else metricsRenderer.data = incoming.metrics;
   }
   if (incoming.statistics) {
     renderStatistics(incoming.statistics);
-    if (currentView === "polar" || currentView === "compare") polarRenderer.setStatistics?.(incoming.statistics);
-    else polarRenderer.statistics = incoming.statistics;
-    if (currentView === "metrics") metricsRenderer.setStatistics?.(incoming.statistics);
-    else metricsRenderer.statistics = incoming.statistics;
+    if (currentView === "polar" || currentView === "compare") polarRenderer?.setStatistics?.(incoming.statistics);
+    else if (polarRenderer) polarRenderer.statistics = incoming.statistics;
+    if (currentView === "metrics") metricsRenderer?.setStatistics?.(incoming.statistics);
+    else if (metricsRenderer) metricsRenderer.statistics = incoming.statistics;
   }
   if (incoming.windows) renderWindows(incoming.windows);
-  if (incoming.transition) {
+  if (incoming.transition && transitionRenderer) {
     incoming.transition.columns = numberValue("panel-columns");
-    transitionRenderer.setData(incoming.transition, liveMode ? preserve : !!sharedView);
+    transitionRenderer.setData(incoming.transition, liveMode ? preserve : Boolean(sharedView));
     if (liveMode && !preserve) syncView(transitionRenderer.view, transitionRenderer);
-    transitionRenderer.clearTrajectoryOverlay(); transitionSelectionActive = false;
+    transitionRenderer.clearTrajectoryOverlay();
+    transitionSelectionActive = false;
     applyTransitionVisuals();
     if (sharedView) transitionRenderer.setView(sharedView, false);
   }
-  if (incoming.roi) {
+  if (incoming.roi && roiRenderer) {
     if (currentView === "roi") roiRenderer.setData(incoming.roi);
     else roiRenderer.data = incoming.roi;
     byId("roi-summary").textContent = `${formatCount(incoming.roi.baseSegments)} quality-filtered segments contribute to fraction and residence denominators.`;
     renderChoiceSummary(incoming.roi);
   }
   if (incoming.diagnostics) {
-    velocityHistogram.setData(incoming.diagnostics.velocity);
-    displacementHistogram.setData(incoming.diagnostics.displacement);
+    velocityHistogram?.setData?.(incoming.diagnostics.velocity);
+    displacementHistogram?.setData?.(incoming.diagnostics.displacement);
   }
-  if (incoming.filterHistograms) for (const [key, histogram] of Object.entries(incoming.filterHistograms)) {
-    rangeControls.get(key)?.setHistogram(histogram);
+  if (incoming.filterHistograms) {
+    for (const [key, histogram] of Object.entries(incoming.filterHistograms)) {
+      rangeControls.get(key)?.setHistogram(histogram);
+    }
   }
   const fraction = numberValue("trial-fraction", 100) / 100;
-  trajectoryRenderer.setFraction(fraction); polarRenderer.setFraction(fraction); headingRenderer.setFraction(fraction);
+  trajectoryRenderer?.setFraction?.(fraction);
+  polarRenderer?.setFraction?.(fraction);
+  headingRenderer?.setFraction?.(fraction);
   applyAnimalVisibility();
-  for (const renderer of spatialRenderers) renderer.setRoisVisible(byId("roi-show").checked);
-  for (const renderer of spatialRenderers) renderer.setGridVisible(byId("spatial-grid").checked);
-  for (const renderer of spatialRenderers) renderer.setMarginalsVisible(byId("show-marginals").checked);
+  for (const renderer of spatialRenderers) {
+    renderer.setRoisVisible?.(byId("roi-show").checked);
+    renderer.setGridVisible?.(byId("spatial-grid").checked);
+    renderer.setMarginalsVisible?.(byId("show-marginals").checked);
+  }
   updatePanelGridSizing();
   requestAnimationFrame(() => requestAnimationFrame(updatePanelGridSizing));
-  if (incoming.trajectory || incoming.heatmap || incoming.direction || incoming.transition) recipeViewportPending = false;
+  if (incoming.trajectory || incoming.heatmap || incoming.direction || incoming.transition) {
+    recipeViewportPending = false;
+  }
   newDataset = false;
 }
 
@@ -1570,7 +1498,8 @@ function handleWorkerMessage(event) {
       return;
     }
     applyButton.disabled = false;
-    setStatus("working", "Preparing visible view", "The current layer is calculated first; other analyses refresh after the interface is idle.");
+    byId("export-button").disabled = false;
+    setStatus("working", "Preparing visible view", "The current layer is calculated first; other analyses refresh immediately afterward.");
     scheduleDataUpdate(0);
     return;
   }
@@ -1579,39 +1508,46 @@ function handleWorkerMessage(event) {
     if (message.requestId === latestRequest) {
       displayedRequest = message.requestId;
       renderProducts(message.products, message.summary, message.quiet);
-      if (!message.quiet && !liveMode) setStatus("ready", "Ready for exploration", `${formatCount(message.summary.visibleRows)} points · ${formatCount(message.summary.visibleSegments)} segments · worker filter ${message.summary.filterMs.toFixed(0)} ms`);
+      if (!message.quiet && !liveMode) {
+        setStatus(
+          "ready",
+          "Ready for exploration",
+          `${formatCount(message.summary.visibleRows)} points · ${formatCount(message.summary.visibleSegments)} segments · worker filter ${message.summary.filterMs.toFixed(0)} ms`,
+        );
+      }
       if (message.requestId === reportRequestId) {
         reportRequestId = null;
-        void captureNativeReport();
+        void runReportCapture();
       }
       if (message.requestId === pngRequestId) {
         pngRequestId = null;
         byId("download-plot-button").disabled = false;
-        downloadActivePlot();
+        void downloadActivePlot();
       }
     }
     flushCompute();
     return;
   }
-  if (message.type === "inspect-result") {
-    const match = message.match;
-    if (!match && transitionSelectionActive) {
+  if (message.type === "inspect-result" || message.type === "inspectSegment-result") {
+    const payload = message.detail || message.match || null;
+    if (!payload && transitionSelectionActive) {
       clearTransitionSelection();
       return;
     }
-    const flight = match?.flightStatus == null ? "" : ` · ${["flight unmeasured", "not flying", "flying"][match.flightStatus]}${
-      Number.isFinite(match.flightFraction) ? ` · ${formatNumber(match.flightFraction * 100, 1)}% of trial flying` : ""}`;
-    byId("segment-inspector").textContent = match
-      ? `${match.sourceFile} · replicate ${formatNumber(match.replicate, 0)} · trial ${formatNumber(match.trial, 0)} / step ${formatNumber(match.step, 0)} · ${match.config} · ${match.fly}@${match.vr} · path ${formatNumber(match.distance, 1)}, displacement ${formatNumber(match.displacement, 1)}, peak ${formatNumber(match.peakSpeed, 1)}, median ${formatNumber(match.medianSpeed, 1)}, tortuosity ${formatNumber(match.tortuosity, 1)}${flight}`
-      : "No retained path was close enough; click nearer a visible line.";
+    inspectorTable?.showPinnedTrial(payload, Number.isInteger(message.seg) ? message.seg : null);
     return;
   }
   if (message.type === "transition-inspect-result") {
     transitionSelectionActive = true;
-    transitionRenderer.setTrajectoryOverlay(products.trajectory, message.segments, {
-      panel: message.panel, ix: message.ix, iz: message.iz,
+    transitionRenderer?.setTrajectoryOverlay?.(products.trajectory, message.segments, {
+      panel: message.panel,
+      ix: message.ix,
+      iz: message.iz,
     });
-    byId("segment-inspector").textContent = `${formatCount(message.segments.length)} unique segments entered the selected transition cell at X ${formatNumber(message.x, 1)}, Z ${formatNumber(message.z, 1)}. Their decimated raw paths are overlaid here; click unsupported white space to clear.`;
+    byId("segment-inspector").textContent = `${formatCount(message.segments.length)} unique segments entered the selected transition cell at X ${formatNumber(message.x, 1)}, Z ${formatNumber(message.z, 1)}. Click unsupported white space to clear.`;
+    if (message.segments?.length === 1) {
+      inspectorTable?.showPinnedTrial(null, message.segments[0]);
+    }
     setStatus("ready", "Transition paths selected", `${formatCount(message.segments.length)} unique segments entered the selected cell.`);
     return;
   }
@@ -1624,70 +1560,124 @@ function handleWorkerMessage(event) {
   }
 }
 
+let sourceBrowser = null;
+
+/**
+ * Bug #3 fix: Zero-Zombie Atomic Load Lifecycle!
+ * Never terminate the active worker or wipe mounted plots until `/api/load`
+ * succeeds and `parseBinaryPayload` validates the new dataset buffer.
+ */
 async function loadDatasetFromRequest({requestFactory, sourceValue = "", restoreUrl = false, workingTitle, workingDetail}) {
   if (liveMode) return;
-  stopPlayback(true);
   cancelPendingReport();
-  clearTimeout(computeTimer); clearTimeout(deferredAnalysisTimer); clearTimeout(deferredStatisticsTimer);
   const epoch = ++loadEpoch;
   loadingDataset = true;
   loadController?.abort();
   loadController = new AbortController();
-  latestRequest += 1; pendingCompute = null;
-  workerReady = false; workerBusy = false;
-  worker?.terminate(); worker = null;
-  byId("export-button").disabled = true;
-  byId("download-choice-button").disabled = true;
-  setStatus("working", workingTitle || "Loading and preprocessing",
-    workingDetail || "Python is applying the trusted loader once, then packaging typed browser columns.");
-  setLoadProgress(4);
+  sourceBrowser?.showSourceError("");
+
+  setStatus(
+    "working",
+    workingTitle || "Loading and preprocessing",
+    workingDetail || "Python is applying the trusted loader once, then packaging typed browser columns.",
+  );
+  setLoadProgress(6);
   const progressTimer = setInterval(() => {
     const progress = byId("load-progress");
     if (!progress || progress.hidden) return;
-    progress.value = Math.min(72, progress.value + Math.max(.2, (76 - progress.value) * .018));
+    progress.value = Math.min(72, progress.value + Math.max(0.25, (76 - progress.value) * 0.02));
   }, 180);
-  byId("load-button").disabled = true; applyButton.disabled = true;
+
+  byId("load-button").disabled = true;
+  applyButton.disabled = true;
+  byId("export-button").disabled = true;
+
   try {
     const response = await requestFactory(loadController.signal);
     if (epoch !== loadEpoch) return;
     if (!response.ok) {
-      const error = await response.json().catch(() => ({error: `HTTP ${response.status}`}));
-      throw new Error(error.error || `Load failed with HTTP ${response.status}`);
+      const errBody = await response.json().catch(() => ({error: `HTTP ${response.status}`}));
+      throw new Error(errBody.error || `Load failed with HTTP ${response.status}`);
     }
     setLoadProgress(78);
     const resolvedSource = response.headers.get("X-Resolved-Source") || sourceValue;
     const buffer = await response.arrayBuffer();
     if (epoch !== loadEpoch) return;
     setLoadProgress(92);
-    const parsed = parseBinary(buffer);
+
+    // Parse header and extract compact main-thread segment catalog BEFORE touching existing worker!
+    const parsed = parseBinaryPayload(buffer);
+    const nextCatalog = extractSegmentCatalog(parsed.header, buffer, parsed.bodyOffset);
+
+    // Commit atomic swap now that the new payload is 100% verified
+    playback.stopPlayback(true);
+    clearTimeout(computeTimer);
+    clearTimeout(deferredAnalysisTimer);
+    clearTimeout(deferredStatisticsTimer);
+    if (worker) worker.terminate();
+    worker = null;
+    workerReady = false;
+    workerBusy = false;
+    latestRequest += 1;
+    pendingCompute = null;
+
     datasetHeader = parsed.header;
+    uiStore.segmentCatalog = nextCatalog;
+    uiStore.soloSegment = null;
+    uiStore.excludedSegments.clear();
+    inspectorTable?.closePinnedTrial();
+    inspectorTable?.refreshCatalogLookup();
+
     if (resolvedSource) sourceInput.value = resolvedSource;
     byId("source-popover").open = false;
-    visibleSegmentOptions = []; currentDurationSummary = datasetHeader.playbackQuantiles || null;
-    populateControls(restoreUrl); products = {}; sharedView = null; recipeViewportPending = false; newDataset = true; sampleSeed = 0;
-    if (worker) worker.terminate();
-    workerReady = false; workerBusy = false; pendingCompute = null;
+    const welcome = byId("empty-welcome");
+    if (welcome) welcome.hidden = true;
+
+    playback.resetForNewDataset(datasetHeader.playbackQuantiles || null);
+    products = {};
+    sharedView = null;
+    recipeViewportPending = false;
+    newDataset = true;
+    sampleSeed = 0;
+
+    populateControls(restoreUrl);
+    void sourceBrowser?.syncLoadedSource(resolvedSource || sourceValue);
+
     worker = new Worker("/static/worker.js");
     const activeWorker = worker;
-    worker.onmessage = event => { if (worker === activeWorker) handleWorkerMessage(event); };
+    worker.onmessage = event => {
+      if (worker === activeWorker) handleWorkerMessage(event);
+    };
     worker.onerror = event => {
-      workerBusy = false; workerReady = false; pendingCompute = null;
+      workerBusy = false;
+      workerReady = false;
+      pendingCompute = null;
       cancelPendingReport();
       setStatus("error", "Worker crashed", event.message);
     };
     worker.postMessage({type: "init", header: datasetHeader, buffer, bodyOffset: parsed.bodyOffset}, [buffer]);
     setLoadProgress(100);
     const sourceTag = response.headers.get("X-Source-Label");
-    setStatus("working", "Data loaded", `${formatCount(datasetHeader.counts.retainedRows)} retained rows from ${formatCount(datasetHeader.counts.files)} files${sourceTag ? ` (${sourceTag})` : ""} transferred once${datasetHeader.counts.duplicateFilesSkipped ? `; ${formatCount(datasetHeader.counts.duplicateFilesSkipped)} duplicate copies skipped` : ""}. Building local views.`);
+    setStatus(
+      "working",
+      "Data loaded",
+      `${formatCount(datasetHeader.counts.retainedRows)} retained rows from ${formatCount(datasetHeader.counts.files)} files${sourceTag ? ` (${sourceTag})` : ""} transferred once. Building local views.`,
+    );
   } catch (error) {
-    if (epoch === loadEpoch) setStatus("error", "Could not load data", error.message);
+    if (epoch === loadEpoch && error?.name !== "AbortError") {
+      sourceBrowser?.showSourceError(error.message);
+      setStatus("error", "Could not load data", error.message);
+    }
   } finally {
     clearInterval(progressTimer);
     if (epoch === loadEpoch) {
       loadingDataset = false;
-      setTimeout(() => { if (epoch === loadEpoch) setLoadProgress(null); }, 450);
+      setTimeout(() => {
+        if (epoch === loadEpoch) setLoadProgress(null);
+      }, 400);
       byId("load-button").disabled = false;
       applyButton.disabled = !workerReady;
+      byId("export-button").disabled = !workerReady;
     }
   }
 }
@@ -1695,7 +1685,11 @@ async function loadDatasetFromRequest({requestFactory, sourceValue = "", restore
 async function loadDataset(source) {
   if (liveMode) return;
   source = String(source || "").trim();
-  if (!source) { setStatus("error", "A data source is required", "Enter a CSV, folder, or recursive glob."); return; }
+  if (!source) {
+    sourceBrowser?.showSourceError("Enter a CSV path, folder, or recursive glob, or choose a folder below.");
+    setStatus("error", "A data source is required", "Enter a CSV, folder, or recursive glob.");
+    return;
+  }
   const urlSource = new URLSearchParams(location.search).get("source") || "";
   const restoreUrl = initialUrlStateAvailable && urlSource === source;
   initialUrlStateAvailable = false;
@@ -1735,32 +1729,17 @@ async function loadDroppedFiles(items, folderLabel = "dropped-data") {
   });
 }
 
-function talkGrid(product, spatialCanvas = false) {
-  const panelCount = Math.max(1, Number(product?.panelCount) || 1);
-  const columns = Math.min(2, panelCount);
-  const rows = Math.max(1, Math.ceil(panelCount / columns));
-  const panelW = Math.max(640, numberValue("fig-panel-width", 1600));
-  const panelH = Math.max(360, numberValue("fig-panel-height", 900));
-  // Spatial snapshots are drawn into CSS pixels then multiplied by DPR in setupCanvas.
-  const dpr = spatialCanvas ? effectiveDevicePixelRatio() : 1;
-  return {
-    panelCount, columns, rows,
-    width: columns * panelW / dpr,
-    height: rows * panelH / dpr,
-  };
-}
-
 function applyDisplayUnits(redraw = true) {
   setDisplayUnits({
     perData: numberValue("unit-scale", 1),
     name: byId("unit-name").value || "cm",
   });
-  const hint = document.querySelector("#trajectory-section .plot-hint");
+  const hint = byId("trajectory-hint-text");
   if (hint) {
     const unit = byId("unit-name").value || "cm";
     const scale = numberValue("unit-scale", 1);
     const scaleText = scale === 1 ? `1 data unit = 1 ${unit}` : `1 data unit = ${formatNumber(scale, 3)} ${unit}`;
-    hint.textContent = `Drag to pan · wheel or pinch to zoom · Shift + wheel scrolls the page · double-click resets · drag a ring centre or edge · one X unit = one Z unit · ${scaleText}`;
+    hint.textContent = `Drag to pan · wheel to zoom · Shift + wheel scrolls page · double-click resets · click a path to inspect · ${scaleText}`;
   }
   if (redraw) {
     for (const renderer of spatialRenderers) if (renderer?.data) renderer.draw();
@@ -1781,10 +1760,13 @@ function applyPlotHostHeight(redraw = true) {
         const rect = renderer.host.getBoundingClientRect();
         renderer.width = Math.max(1, rect.width);
         renderer.height = Math.max(1, rect.height);
-        renderer.resize(); renderer.draw();
+        renderer.resize();
+        renderer.draw();
       }
-      for (const renderer of [polarRenderer, headingRenderer, metricsRenderer, roiRenderer,
-        velocityHistogram, displacementHistogram]) {
+      for (const renderer of [
+        polarRenderer, headingRenderer, metricsRenderer, roiRenderer,
+        velocityHistogram, displacementHistogram,
+      ]) {
         renderer?.chart?.resize?.({animation: {duration: 0}});
         renderer?.draw?.(true);
       }
@@ -1801,8 +1783,10 @@ function redrawForPixelRatio() {
     renderer.resize();
     renderer.draw();
   }
-  for (const renderer of [polarRenderer, headingRenderer, metricsRenderer, roiRenderer,
-    velocityHistogram, displacementHistogram]) {
+  for (const renderer of [
+    polarRenderer, headingRenderer, metricsRenderer, roiRenderer,
+    velocityHistogram, displacementHistogram,
+  ]) {
     renderer?.chart?.resize?.({animation: {duration: 0}});
     renderer?.draw?.();
   }
@@ -1832,71 +1816,6 @@ function installDevicePixelRatioWatcher() {
   });
 }
 
-function snapshotSpatialRenderer(renderer, product) {
-  if (!renderer?.data || !product) return null;
-  const layout = talkGrid(product, true);
-  const previousColumns = renderer.data.columns;
-  const previousWidth = renderer.width, previousHeight = renderer.height;
-  renderer.data.columns = layout.columns;
-  try {
-    if (typeof renderer.snapshotDataUrl === "function") {
-      return renderer.snapshotDataUrl(layout.width, layout.height);
-    }
-    renderer.width = layout.width; renderer.height = layout.height;
-    renderer.resize(); renderer.draw();
-    const canvases = [...renderer.host.querySelectorAll("canvas")]
-      .filter(canvas => canvas.width > 0 && canvas.height > 0);
-    if (!canvases.length) return null;
-    const output = document.createElement("canvas");
-    output.width = canvases[0].width; output.height = canvases[0].height;
-    const context = output.getContext("2d");
-    context.imageSmoothingEnabled = false;
-    for (const canvas of canvases) context.drawImage(canvas, 0, 0, output.width, output.height);
-    return output.toDataURL("image/png");
-  } finally {
-    renderer.data.columns = previousColumns;
-    if (typeof renderer.snapshotDataUrl === "function") renderer.draw();
-    else {
-      renderer.width = previousWidth; renderer.height = previousHeight;
-      renderer.resize(); renderer.draw();
-    }
-  }
-}
-
-function snapshotChart(renderer, height = 700, product = null, visualCells = null) {
-  if (!renderer?.data || !globalThis.echarts) return null;
-  const layout = visualCells
-    ? talkGrid({panelCount: visualCells})
-    : (product ? talkGrid(product) : {width: 1200, height});
-  const previousColumns = renderer.data.columns;
-  const previousExportMode = renderer.exportMode;
-  if (product) renderer.data.columns = layout.columns;
-  renderer.exportMode = true;
-  const pixelRatio = 2;
-  const staging = document.createElement("div");
-  staging.style.cssText = `position:fixed;left:-20000px;top:0;width:${layout.width / pixelRatio}px;height:${layout.height / pixelRatio}px;background:white`;
-  document.body.appendChild(staging);
-  const originalHost = renderer.host;
-  let chart = null;
-  try {
-    renderer.host = staging;
-    const option = renderer.option();
-    renderer.host = originalHost;
-    chart = globalThis.echarts.init(staging, null, {renderer: "canvas"});
-    option.animation = false;
-    for (const series of option.series || []) {
-      series.progressive = 0; series.progressiveThreshold = Infinity; series.animation = false;
-    }
-    chart.setOption(option, {notMerge: true, lazyUpdate: false});
-    return chart.getDataURL({type: "png", pixelRatio, backgroundColor: "#ffffff"});
-  } finally {
-    renderer.host = originalHost;
-    renderer.data.columns = previousColumns;
-    renderer.exportMode = previousExportMode;
-    chart?.dispose(); staging.remove();
-  }
-}
-
 function setDashboardView(view, save = true) {
   const allowed = new Set([
     "trajectory", "occupancy", "direction", "polar", "compare",
@@ -1904,10 +1823,9 @@ function setDashboardView(view, save = true) {
   ]);
   const previousView = currentView;
   currentView = allowed.has(view) ? view : "trajectory";
-  polarRenderer.setRadialZoomEnabled?.(currentView === "polar" || currentView === "compare");
+  polarRenderer?.setRadialZoomEnabled?.(currentView === "polar" || currentView === "compare");
   const spatial = new Set(["trajectory", "occupancy", "direction", "polar", "transitions", "compare"]);
-  const exploreViews = new Set(spatial);
-  if (exploreViews.has(currentView)) currentLens = currentView;
+  if (spatial.has(currentView)) currentLens = currentView;
   byId("explore-section").dataset.lens = currentLens;
   byId("workspace").dataset.activeView = currentView;
   byId("workspace").dataset.spatial = spatial.has(currentView) ? "true" : "false";
@@ -1920,19 +1838,29 @@ function setDashboardView(view, save = true) {
     button.setAttribute("aria-selected", String(button.dataset.layerButton === currentLens));
   }
   const railView = spatial.has(currentView) ? "trajectory" : currentView;
-  const activeButton = document.querySelector(`[data-view-button="${railView}"]`);
-  activeButton?.scrollIntoView({behavior: "smooth", block: "nearest", inline: "center"});
+  document.querySelector(`[data-view-button="${railView}"]`)?.scrollIntoView({
+    behavior: "smooth",
+    block: "nearest",
+    inline: "center",
+  });
   const viewMeta = {
-    trajectory: ["Paths", "Spatial trajectories"], occupancy: ["Occupancy", "Spatial density"],
-    direction: ["Flow", "Local direction field"], polar: ["Polar", "Trial resultants"],
-    roi: ["Targets", "ROI outcomes"], heading: ["Heading", "Local trial time"],
+    trajectory: ["Paths", "Spatial trajectories"],
+    occupancy: ["Occupancy", "Spatial density"],
+    direction: ["Flow", "Local direction field"],
+    polar: ["Polar", "Trial resultants"],
+    roi: ["Targets", "ROI outcomes"],
+    heading: ["Heading", "Local trial time"],
     windows: ["Windows", "Spatial subset comparison"],
-    metrics: ["Metrics", "Exact segment summaries"], statistics: ["Statistics", "Adjusted inference"],
-    transitions: ["Spatial · Transitions", "Cell-entry outcomes"], diagnostics: ["Diagnostics", "Load-time distributions"],
-    compare: ["Compare 2×2", "Linked spatial views"],
+    metrics: ["Metrics", "Exact segment summaries"],
+    statistics: ["Statistics", "Inference & tables"],
+    transitions: ["Transitions", "Cell-entry outcomes"],
+    diagnostics: ["Diagnostics", "Load-time distributions"],
+    compare: ["Overview 2×2", "Linked spatial views"],
   }[currentView] || ["Paths", "Spatial trajectories"];
-  byId("view-title").textContent = viewMeta[0]; byId("view-subtitle").textContent = viewMeta[1];
-  const activeSection = exploreViews.has(currentView) ? "explore-section" : `${currentView}-section`;
+  byId("view-title").textContent = viewMeta[0];
+  byId("view-subtitle").textContent = viewMeta[1];
+
+  const activeSection = spatial.has(currentView) ? "explore-section" : `${currentView}-section`;
   const order = [...document.querySelectorAll("[data-view-button]")].map(button => button.dataset.viewButton);
   const previousRail = spatial.has(previousView) ? "trajectory" : previousView;
   const direction = order.indexOf(railView) >= order.indexOf(previousRail) ? "nav-forward" : "nav-back";
@@ -1941,64 +1869,125 @@ function setDashboardView(view, save = true) {
     section.classList.remove("nav-forward", "nav-back");
     if (section.id === activeSection && previousView !== currentView) section.classList.add(direction);
   }
+
   const productForView = {
-    trajectory: "trajectory", occupancy: "heatmap", direction: "direction",
-    polar: "polar", transitions: "transition", roi: "roi", windows: "windows",
-    heading: "heading", metrics: "metrics", statistics: "statistics",
+    trajectory: "trajectory",
+    occupancy: "heatmap",
+    direction: "direction",
+    polar: "polar",
+    transitions: "transition",
+    roi: "roi",
+    windows: "windows",
+    heading: "heading",
+    metrics: "metrics",
+    statistics: "statistics",
     diagnostics: "diagnostics",
   }[currentView];
-  if (datasetHeader && (liveMode || currentView === "compare" || previousView === "compare"
-      || !products[productForView])) scheduleCompute(scopeForCurrentView(), 0);
+
+  if (currentView === "statistics" && datasetHeader) {
+    inspectorTable?.renderSummaryTable(products.statistics || null);
+  }
+
+  if (datasetHeader && (liveMode || currentView === "compare" || previousView === "compare" || !products[productForView])) {
+    scheduleCompute(scopeForCurrentView(), 0);
+  }
+
   requestAnimationFrame(() => requestAnimationFrame(() => {
     updatePanelGridSizing();
     const shown = currentView === "compare"
       ? new Set(["trajectory", "occupancy", "direction", "polar"])
       : new Set([currentView]);
-    if (shown.has("trajectory")) { trajectoryRenderer.resize(); trajectoryRenderer.draw(); }
-    if (shown.has("occupancy")) { heatmapRenderer.resize(); heatmapRenderer.draw(); }
-    if (shown.has("direction")) { directionRenderer.resize(); directionRenderer.draw(); }
-    if (shown.has("polar")) { polarRenderer.chart.resize({animation: {duration: 0}}); polarRenderer.draw(); }
-    if (shown.has("heading")) { headingRenderer.chart.resize({animation: {duration: 0}}); headingRenderer.draw(); }
-    if (shown.has("metrics")) { metricsRenderer.chart.resize({animation: {duration: 0}}); metricsRenderer.draw(); }
-    if (shown.has("transitions")) { transitionRenderer.resize(); transitionRenderer.draw(); }
-    if (shown.has("roi")) { roiRenderer.chart.resize({animation: {duration: 0}}); roiRenderer.draw(); }
+    if (shown.has("trajectory")) { trajectoryRenderer?.resize?.(); trajectoryRenderer?.draw?.(); }
+    if (shown.has("occupancy")) { heatmapRenderer?.resize?.(); heatmapRenderer?.draw?.(); }
+    if (shown.has("direction")) { directionRenderer?.resize?.(); directionRenderer?.draw?.(); }
+    if (shown.has("polar")) { polarRenderer?.chart?.resize?.({animation: {duration: 0}}); polarRenderer?.draw?.(); }
+    if (shown.has("heading")) { headingRenderer?.chart?.resize?.({animation: {duration: 0}}); headingRenderer?.draw?.(); }
+    if (shown.has("metrics")) { metricsRenderer?.chart?.resize?.({animation: {duration: 0}}); metricsRenderer?.draw?.(); }
+    if (shown.has("transitions")) { transitionRenderer?.resize?.(); transitionRenderer?.draw?.(); }
+    if (shown.has("roi")) { roiRenderer?.chart?.resize?.({animation: {duration: 0}}); roiRenderer?.draw?.(); }
     if (shown.has("diagnostics")) {
-      velocityHistogram.chart.resize({animation: {duration: 0}}); velocityHistogram.draw();
-      displacementHistogram.chart.resize({animation: {duration: 0}}); displacementHistogram.draw();
+      velocityHistogram?.chart?.resize?.({animation: {duration: 0}});
+      velocityHistogram?.draw?.();
+      displacementHistogram?.chart?.resize?.({animation: {duration: 0}});
+      displacementHistogram?.draw?.();
     }
     applyAnimalVisibility();
   }));
   if (save) persistState();
 }
 
-function setSpatialLens(lens, save = true) { setDashboardView(lens, save); }
-
-function downloadActivePlot() {
+async function downloadActivePlot() {
   if (!workerReady || loadingDataset || reportCapturing) return;
-  const lens = currentView === "compare" ? "trajectory" : currentView;
-  const productKey = {occupancy: "heatmap", direction: "direction", transitions: "transition",
-    diagnostics: "diagnostics", roi: "roi", metrics: "metrics", heading: "heading", polar: "polar",
-    trajectory: "trajectory"}[lens];
+
+  if (currentView === "compare") {
+    const needed = ["trajectory", "heatmap", "direction", "polar"];
+    if (needed.some(k => !products[k])) {
+      clearTimeout(computeTimer);
+      scheduledScope = null;
+      byId("download-plot-button").disabled = true;
+      setStatus("working", "Preparing 2×2 overview", "Calculating all four spatial layers before compositing the PNG.");
+      pngRequestId = queueCompute("overview", {quiet: true});
+      return;
+    }
+    setStatus("working", "Compositing 2×2 Overview PNG", "Rendering Paths, Occupancy, Flow, and Polar into one high-DPI sheet.");
+    try {
+      const url = await snapshotOverviewComposite({
+        products,
+        trajectoryRenderer,
+        heatmapRenderer,
+        directionRenderer,
+        polarRenderer,
+        numberValue,
+        effectiveDevicePixelRatio,
+      });
+      if (!url) throw new Error("Could not capture the 2×2 overview.");
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `daarideepa-overview-2x2-${new Date().toISOString().slice(0, 10)}.png`;
+      anchor.click();
+      setStatus("ready", "2×2 Overview PNG exported", "All four linked spatial views were composited at publication resolution.");
+    } catch (error) {
+      setStatus("error", "PNG export failed", error.message || String(error));
+    }
+    return;
+  }
+
+  const lens = currentView;
+  const productKey = {
+    occupancy: "heatmap",
+    direction: "direction",
+    transitions: "transition",
+    diagnostics: "diagnostics",
+    roi: "roi",
+    metrics: "metrics",
+    heading: "heading",
+    polar: "polar",
+    trajectory: "trajectory",
+  }[lens];
   if (productKey && !products[productKey]) {
-    clearTimeout(computeTimer); scheduledScope = null;
+    clearTimeout(computeTimer);
+    scheduledScope = null;
     byId("download-plot-button").disabled = true;
     setStatus("working", "Preparing current plot", "The latest settings will be drawn before the PNG is exported.");
     pngRequestId = queueCompute(scopeForCurrentView(), {quiet: true});
     return;
   }
   const exports = {
-    trajectory: {product: products.trajectory, capture: () => snapshotSpatialRenderer(trajectoryRenderer, products.trajectory)},
-    occupancy: {product: products.heatmap, capture: () => snapshotSpatialRenderer(heatmapRenderer, products.heatmap)},
-    direction: {product: products.direction, capture: () => snapshotSpatialRenderer(directionRenderer, products.direction)},
-    transitions: {product: products.transition, capture: () => snapshotSpatialRenderer(transitionRenderer, products.transition)},
-    polar: {product: products.polar, capture: () => snapshotChart(polarRenderer, 700, products.polar)},
-    heading: {product: products.heading, capture: () => snapshotChart(headingRenderer, 700, products.heading)},
-    roi: {product: {panelCount: 4}, capture: () => snapshotChart(roiRenderer, 700, null, 4)},
-    metrics: {product: {panelCount: 4}, capture: () => snapshotChart(metricsRenderer, 700, null, 4)},
-    diagnostics: {product: {panelCount: 1}, capture: () => snapshotChart(velocityHistogram, 430, null, 1)},
+    trajectory: {product: products.trajectory, capture: () => snapshotSpatialRenderer(trajectoryRenderer, products.trajectory, numberValue, effectiveDevicePixelRatio)},
+    occupancy: {product: products.heatmap, capture: () => snapshotSpatialRenderer(heatmapRenderer, products.heatmap, numberValue, effectiveDevicePixelRatio)},
+    direction: {product: products.direction, capture: () => snapshotSpatialRenderer(directionRenderer, products.direction, numberValue, effectiveDevicePixelRatio)},
+    transitions: {product: products.transition, capture: () => snapshotSpatialRenderer(transitionRenderer, products.transition, numberValue, effectiveDevicePixelRatio)},
+    polar: {product: products.polar, capture: () => snapshotChart(polarRenderer, numberValue, effectiveDevicePixelRatio, 700, products.polar)},
+    heading: {product: products.heading, capture: () => snapshotChart(headingRenderer, numberValue, effectiveDevicePixelRatio, 700, products.heading)},
+    roi: {product: {panelCount: 4}, capture: () => snapshotChart(roiRenderer, numberValue, effectiveDevicePixelRatio, 700, null, 4)},
+    metrics: {product: {panelCount: 4}, capture: () => snapshotChart(metricsRenderer, numberValue, effectiveDevicePixelRatio, 700, null, 4)},
+    diagnostics: {product: {panelCount: 1}, capture: () => snapshotChart(velocityHistogram, numberValue, effectiveDevicePixelRatio, 430, null, 1)},
   };
-  setStatus("working", "Rendering talk-ready PNG",
-    `Using a two-column grid with ${formatNumber(numberValue("fig-panel-width", 1600), 0)} × ${formatNumber(numberValue("fig-panel-height", 900), 0)} output pixels per panel.`);
+  setStatus(
+    "working",
+    "Rendering talk-ready PNG",
+    `Using a two-column grid with ${formatNumber(numberValue("fig-panel-width", 1600), 0)} × ${formatNumber(numberValue("fig-panel-height", 900), 0)} output pixels per panel.`,
+  );
   try {
     const spec = exports[lens];
     const url = spec?.capture();
@@ -2007,42 +1996,35 @@ function downloadActivePlot() {
     anchor.href = url;
     anchor.download = `daarideepa-${lens}-${new Date().toISOString().slice(0, 10)}.png`;
     anchor.click();
-    const layout = talkGrid(spec.product || {panelCount: 1});
-    setStatus("ready", "Talk-ready PNG exported", `${layout.panelCount} panel${layout.panelCount === 1 ? "" : "s"} · fixed 2-column sheet · 1600 × 900 pixels per panel.`);
+    const layout = talkGrid(spec.product || {panelCount: 1}, numberValue, effectiveDevicePixelRatio);
+    setStatus("ready", "Talk-ready PNG exported", `${layout.panelCount} panel${layout.panelCount === 1 ? "" : "s"} · fixed 2-column sheet.`);
   } catch (error) {
     setStatus("error", "PNG export failed", error.message || String(error));
   }
 }
 
-const recipeVisualIds = [
-  "trajectory-width", "trajectory-opacity", "heat-metric", "heat-scale",
-  "heat-range-mode", "heat-cmin", "heat-cmax", "flow-metric",
-  "flow-range-mode", "flow-cmin", "flow-cmax", "particle-rate",
-  "trail-length", "flow-speed", "flow-variability", "flow-color-mode",
-  "flow-velocity-mode", "polar-mode", "playback-scope", "playback-speed",
-  "playback-cap", "unit-scale", "unit-name", "fig-panel-width",
-  "fig-panel-height", "plot-host-height", "transition-split", "trial-fraction",
-  "transition-outcome", "transition-display", "transition-support",
-  "transition-path-width", "transition-path-opacity",
-];
-
-const rangeIds = {
-    trial:["trial-min","trial-max"], step:["step-min","step-max"],
-    replicate:["replicate-min","replicate-max"], time:["time-min","time-max"],
-    resultant:["resultant-min","resultant-max"], peak:["peak-min","peak-max"],
-    displacement:["disp-min","disp-max"], distance:["distance-min","distance-max"],
-  };
-
-function liveRanges() {
-  return Object.fromEntries(Object.entries(rangeIds).map(([key, ids]) => [key,
-    ids.map(id => byId(id)?.value ? Number(byId(id).value) : null)]));
-}
-
-function liveRangeFilters() {
-  return Object.fromEntries(Object.entries(liveRanges()).map(([key, [lo, hi]]) => [
-    key, lo == null && hi == null ? null
-      : lo != null && hi != null && lo > hi ? [hi, lo] : [lo ?? -Infinity, hi ?? Infinity],
-  ]));
+function downloadActiveSvg() {
+  if (!workerReady || loadingDataset || reportCapturing) return;
+  exportActiveFigureSvg({
+    currentView,
+    products,
+    SpatialModule,
+    ChartsModule,
+    trajectoryRenderer,
+    heatmapRenderer,
+    directionRenderer,
+    transitionRenderer,
+    polarRenderer,
+    headingRenderer,
+    roiRenderer,
+    metricsRenderer,
+    velocityHistogram,
+    byId,
+    numberValue,
+    formatNumber,
+    effectiveDevicePixelRatio,
+    setStatus,
+  });
 }
 
 function remapCategoryCodes(previous) {
@@ -2051,42 +2033,22 @@ function remapCategoryCodes(previous) {
     const key = rule.groupBy || "config";
     return {...rule, reference: code(key, rule.reference), reflected: code(key, rule.reflected)};
   }).filter(rule => rule.reference >= 0 && rule.reflected >= 0);
-  panelOrders = Object.fromEntries(Object.entries(panelOrders).filter(([, values]) => Array.isArray(values))
-    .map(([key, values]) => [key, JSON.stringify(previous[key]) === JSON.stringify(datasetHeader.categories[key])
-      && !key.startsWith("mirror:") && key !== "mirrorConfig" ? values
-      : values.map(index => code(key, index)).filter(index => index >= 0)]));
+  panelOrders = Object.fromEntries(
+    Object.entries(panelOrders)
+      .filter(([, values]) => Array.isArray(values))
+      .map(([key, values]) => [
+        key,
+        JSON.stringify(previous[key]) === JSON.stringify(datasetHeader.categories[key])
+          && !key.startsWith("mirror:")
+          && key !== "mirrorConfig"
+          ? values
+          : values.map(index => code(key, index)).filter(index => index >= 0),
+      ]),
+  );
 }
 
 function currentRecipe() {
-  const state = collectState();
-  return {
-    schema: "daari-deepa-view/v1",
-    source: datasetHeader?.pattern || sourceInput.value,
-    filtersByLabel: Object.fromEntries(Object.entries(state.filters).map(([key, codes]) => [
-      key, codes.map(code => datasetHeader?.categories?.[key]?.[code]).filter(Boolean),
-    ])),
-    state,
-    viewport: sharedView ? {...sharedView} : null,
-    categoryLabels: Object.fromEntries(["config", "scene", "vr", "fly", "folder", "mirrorConfig"]
-      .map(key => [key, datasetHeader?.categories?.[key] || []])),
-    openRanges: liveMode ? liveRanges() : Object.fromEntries(Object.entries(state.ranges).map(([key, limits]) => [
-      key, limits.map((value, index) => {
-        const range = datasetHeader?.filterHistograms?.[key]?.range;
-        const integer = key === "trial" || key === "step" || key === "replicate";
-        return range && value === displayRangeBound(range[index], integer, index === 1) ? null : value;
-      }),
-    ])),
-    targetFrame: {
-      convention: "Unity left-handed X/Z; negative X is left, positive X is right",
-      mirroredPoolTransform: mirrorAxis === "x"
-        ? `X → ${formatNumber(2 * mirrorCoordinate, 1)} − X; orientation and movement heading → −angle; Z and time unchanged`
-        : `Z → ${formatNumber(2 * mirrorCoordinate, 1)} − Z; orientation and movement heading → 180° − angle; X and time unchanged`,
-      pairingAxis: mirrorGroupKey(),
-      configs: datasetHeader?.configPresentation || {},
-      targetsByTreatment: datasetHeader?.rois || {},
-    },
-    visuals: Object.fromEntries(recipeVisualIds.map(id => [id, byId(id).value])),
-  };
+  return buildViewRecipe(stateContext(), formatNumber);
 }
 
 function captureRecipe() {
@@ -2099,63 +2061,117 @@ function captureRecipe() {
 function applyRecipeControls(recipe) {
   const state = recipe?.state || {};
   const viewport = recipe.viewport;
-  if (viewport && ["xmin", "xmax", "zmin", "zmax"].every(key => Number.isFinite(viewport[key]))
-      && viewport.xmin < viewport.xmax && viewport.zmin < viewport.zmax) {
+  if (
+    viewport
+    && ["xmin", "xmax", "zmin", "zmax"].every(key => Number.isFinite(viewport[key]))
+    && viewport.xmin < viewport.xmax
+    && viewport.zmin < viewport.zmax
+  ) {
     liveViewFixed = liveMode;
     recipeViewportPending = true;
     syncView(viewport);
   }
   const filterCodes = state.filters || {};
-  for (const key of ["config", "scene", "vr", "fly", "folder"]) {
+  for (const key of activeCategoryKeys(datasetHeader)) {
     if (!byId(`filter-${key}`)) continue;
     let selected = Array.isArray(filterCodes[key]) ? filterCodes[key].map(Number) : [];
     const labels = recipe.filtersByLabel?.[key];
-    if (Array.isArray(labels)) selected = labels.map(label => datasetHeader.categories[key].indexOf(label)).filter(code => code >= 0);
+    if (Array.isArray(labels)) {
+      selected = labels.map(label => datasetHeader.categories[key].indexOf(label)).filter(code => code >= 0);
+    }
     setFilterSelection(key, selected, recipe.source !== datasetHeader.pattern || filterCodes[key]?.[0] !== -1);
   }
-  for (const [key, ids] of Object.entries(rangeIds)) {
-    const values = liveMode ? recipe.openRanges?.[key] ?? state.ranges?.[key]
-      : recipe.source === "MATREX live" ? recipe.openRanges?.[key] : state.ranges?.[key];
+  for (const [key, ids] of Object.entries(RANGE_IDS)) {
+    const values = liveMode
+      ? recipe.openRanges?.[key] ?? state.ranges?.[key]
+      : (recipe.source === "MATREX live" ? recipe.openRanges?.[key] : state.ranges?.[key]);
     if (!Array.isArray(values)) continue;
     if (liveMode && !recipe.openRanges && recipe.source !== datasetHeader.pattern && !recipe.categoryLabels) continue;
     const integer = key === "trial" || key === "step" || key === "replicate";
-    for (const [index, id] of ids.entries()) {
-      if (values[index] == null) { if (liveMode) byId(id).value = ""; }
-      else byId(id).value = displayRangeBound(values[index], integer, index === 1);
-    }
     const control = rangeControls.get(key);
-    if (control) { control.low.value = values[0] ?? control.low.min; control.high.value = values[1] ?? control.high.max; control.redraw(); }
+    const digits = control?.digits ?? (integer ? 0 : 1);
+    for (const [index, id] of ids.entries()) {
+      if (values[index] == null) {
+        if (liveMode) byId(id).value = "";
+      } else {
+        byId(id).value = displayRangeBound(values[index], integer, index === 1, digits);
+      }
+    }
+    if (control) {
+      control.low.value = values[0] ?? control.low.min;
+      control.high.value = values[1] ?? control.high.max;
+      control.redraw();
+    }
   }
   const valueIds = {
-    jumpThreshold:"jump-threshold", jumpBufferMs:"jump-buffer",
-    minDisplacement:"min-displacement", edgeTrim:"edge-trim", groupBy:"group-by",
-    panelColumns:"panel-columns", colorBy:"color-by", pointBudget:"point-budget",
-    overviewGrouping:"overview-grouping",
-    walkThreshold:"walk-threshold", binSize:"bin-size", boundPercent:"bound-percent",
-    angleSource:"angle-source", statsUnit:"stats-unit", polarValidMin:"polar-valid-min",
-    polarMode:"polar-mode",
-    roiReach:"roi-reach", roiNullProbability:"roi-null-probability", ringMatch:"ring-match", playbackPercentile:"playback-cap",
-    headingMode:"heading-mode", headingBin:"heading-bin", headingSectors:"heading-sectors",
-    transitionAxis:"transition-axis", mirrorAxis:"mirror-axis", mirrorCoordinate:"mirror-coordinate",
+    coordinateSpace: "coordinate-space",
+    minSteeringVar: "min-steering-var",
+    jumpThreshold: "jump-threshold",
+    jumpBufferMs: "jump-buffer",
+    minDisplacement: "min-displacement",
+    edgeTrim: "edge-trim",
+    groupBy: "group-by",
+    panelColumns: "panel-columns",
+    colorBy: "color-by",
+    pointBudget: "point-budget",
+    overviewGrouping: "overview-grouping",
+    walkThreshold: "walk-threshold",
+    binSize: "bin-size",
+    boundPercent: "bound-percent",
+    angleSource: "angle-source",
+    statsUnit: "stats-unit",
+    polarValidMin: "polar-valid-min",
+    polarMode: "polar-mode",
+    roiReach: "roi-reach",
+    roiNullProbability: "roi-null-probability",
+    ringMatch: "ring-match",
+    playbackPercentile: "playback-cap",
+    headingMode: "heading-mode",
+    headingBin: "heading-bin",
+    headingSectors: "heading-sectors",
+    transitionAxis: "transition-axis",
+    mirrorAxis: "mirror-axis",
+    mirrorCoordinate: "mirror-coordinate",
   };
-  for (const [key, id] of Object.entries(valueIds)) if (state[key] != null) byId(id).value = state[key];
+  for (const [key, id] of Object.entries(valueIds)) {
+    if (state[key] != null && byId(id)) byId(id).value = state[key];
+  }
   byId("flight-only").checked = state.flightOnly === true;
   byId("dim-non-flying").checked = state.dimNonFlying === true;
   byId("minimum-flight-percent").value = state.minimumFlightPercent ?? 80;
   byId("flight-variance-threshold").value = state.flightVarianceThreshold ?? "";
+  if (state.excludeEmptyRigs != null) byId("exclude-empty-rigs").checked = Boolean(state.excludeEmptyRigs);
   syncFlightControls();
   syncAngleSourceControls(byId("angle-source").value);
-  for (const [key, id] of Object.entries({movingOnly:"moving-only",mirrorPool:"mirror-pool",roiEntered:"roi-entered",roiTrim:"roi-trim",ringEnabled:"ring-enabled",ringContext:"ring-context",windowsVisible:"window-show",showMarginals:"show-marginals"})) {
-    if (state[key] != null && !(id === "mirror-pool" && byId(id).disabled)) byId(id).checked = !!state[key];
+
+  for (const [key, id] of Object.entries({
+    movingOnly: "moving-only",
+    mirrorPool: "mirror-pool",
+    roiEntered: "roi-entered",
+    roiTrim: "roi-trim",
+    ringEnabled: "ring-enabled",
+    ringContext: "ring-context",
+    windowsVisible: "window-show",
+    showMarginals: "show-marginals",
+  })) {
+    if (state[key] != null && !(id === "mirror-pool" && byId(id).disabled)) {
+      byId(id).checked = Boolean(state[key]);
+    }
   }
   if (state.gridOrigin != null) byId("grid-center-origin").checked = state.gridOrigin !== "edge";
-  if (Array.isArray(state.polarR)) { byId("polar-r-min").value = state.polarR[0]; byId("polar-r-max").value = state.polarR[1]; }
+  if (Array.isArray(state.polarR)) {
+    byId("polar-r-min").value = state.polarR[0];
+    byId("polar-r-max").value = state.polarR[1];
+  }
   if (state.labels && typeof state.labels === "object") {
     const categories = recipe.categoryLabels;
-    displayNames = categories ? Object.fromEntries(Object.entries(datasetHeader.categories).map(([key, labels]) => [
-      key, labels.map(label => state.labels[key]?.[categories[key]?.indexOf(label)] || label),
-    ])) : structuredClone(state.labels);
-    for (const key of ["config", "scene", "vr", "fly", "folder"]) {
+    displayNames = categories
+      ? Object.fromEntries(Object.entries(datasetHeader.categories).map(([key, labels]) => [
+        key,
+        labels.map(label => state.labels[key]?.[categories[key]?.indexOf(label)] || label),
+      ]))
+      : structuredClone(state.labels);
+    for (const key of activeCategoryKeys(datasetHeader)) {
       const choices = filterChoices(key);
       for (let index = 0; index < choices.length; index += 1) {
         const caption = choices[index].closest("label")?.querySelector("span[data-code]");
@@ -2164,35 +2180,61 @@ function applyRecipeControls(recipe) {
     }
   }
   panelOrders = state.panelOrders && typeof state.panelOrders === "object" ? structuredClone(state.panelOrders) : panelOrders;
-  if (Array.isArray(state.mirrorRules)) mirrorRules = structuredClone(state.mirrorRules)
-    .map(rule => ({...rule, groupBy: rule.groupBy || "config"}));
+  if (Array.isArray(state.mirrorRules)) {
+    mirrorRules = structuredClone(state.mirrorRules).map(rule => ({...rule, groupBy: rule.groupBy || "config"}));
+  }
   if (recipe.categoryLabels) remapCategoryCodes(recipe.categoryLabels);
   mirrorAxis = state.mirrorAxis === "z" ? "z" : (byId("mirror-axis").value === "z" ? "z" : "x");
   mirrorCoordinate = Number(state.mirrorCoordinate ?? byId("mirror-coordinate").value) || 0;
-  if (Array.isArray(state.rings)) rings = state.rings.map(ring => ({x:Number(ring.x)||0,z:Number(ring.z)||0,r:Math.max(.01,Number(ring.r)||.01)}));
-  if (Array.isArray(state.windows)) for (const [index, window] of state.windows.slice(0, 2).entries()) {
-    const key = index ? "b" : "a";
-    for (const bound of ["xmin", "xmax", "zmin", "zmax"]) if (window?.[bound] != null) byId(`window-${key}-${bound}`).value = window[bound];
+  if (Array.isArray(state.rings)) {
+    rings = state.rings.map(ring => ({
+      x: Number(ring.x) || 0,
+      z: Number(ring.z) || 0,
+      r: Math.max(0.01, Number(ring.r) || 0.01),
+    }));
   }
+  if (Array.isArray(state.windows)) {
+    for (const [index, window] of state.windows.slice(0, 2).entries()) {
+      const key = index ? "b" : "a";
+      for (const bound of ["xmin", "xmax", "zmin", "zmax"]) {
+        if (window?.[bound] != null) byId(`window-${key}-${bound}`).value = window[bound];
+      }
+    }
+  }
+  uiStore.soloSegment = Number.isInteger(state.soloSegment) ? state.soloSegment : null;
+  uiStore.excludedSegments = new Set(Array.isArray(state.excludedSegments) ? state.excludedSegments.map(Number) : []);
   sampleSeed = Number(state.sampleSeed) || 0;
   if (liveMode && (recipe.visuals?.["unit-scale"] != null || recipe.visuals?.["unit-name"] != null)) liveUnitsFixed = true;
-  for (const [id, value] of Object.entries(recipe.visuals || {})) if (byId(id) && value != null) byId(id).value = value;
+  for (const [id, value] of Object.entries(recipe.visuals || {})) {
+    if (byId(id) && value != null) byId(id).value = value;
+  }
   setDashboardView(state.view || state.lens || "trajectory", false);
-  renderRingControls(); renderMirrorPairs();
+  renderRingControls();
+  renderMirrorPairs();
   if (state.mirrorPool && !byId("mirror-pool").disabled) byId("mirror-pool").checked = true;
-  renderDisplayLabels(); renderPanelOrder(panelOrders[byId("group-by").value] || []);
+  renderDisplayLabels();
+  renderPanelOrder(panelOrders[byId("group-by").value] || []);
   saveMirrorPreferences();
-  trajectoryRenderer.setLineStyle(numberValue("trajectory-width", 1.1), numberValue("trajectory-opacity", .5));
-  trajectoryRenderer.setObservationWindows(byId("window-show").checked ? observationWindows() : []);
-  for (const renderer of spatialRenderers) renderer.setMarginalsVisible(byId("show-marginals").checked);
-  applyHeatmapVisuals(); applyDirectionVisuals(); updateFraction(); updatePlaybackLimit(); applyLocalRingObserver(false);
-  applyDisplayUnits(false); applyPlotHostHeight(false); syncQuickPills();
+  trajectoryRenderer?.setLineStyle?.(numberValue("trajectory-width", 1.1), numberValue("trajectory-opacity", 0.5));
+  trajectoryRenderer?.setObservationWindows?.(byId("window-show").checked ? observationWindows() : []);
+  for (const renderer of spatialRenderers) renderer.setMarginalsVisible?.(byId("show-marginals").checked);
+  applyHeatmapVisuals();
+  applyDirectionVisuals();
+  updateFraction();
+  playback.updatePlaybackLimit();
+  applyLocalRingObserver(false);
+  applyDisplayUnits(false);
+  applyPlotHostHeight(false);
+  syncQuickPills();
+  refreshActiveFilterPills();
 }
 
 async function applyRecipe() {
   try {
     const recipe = JSON.parse(byId("recipe-json").value);
-    if (!recipe || recipe.schema !== "daari-deepa-view/v1") throw new Error("Expected a daari-deepa-view/v1 recipe.");
+    if (!recipe || recipe.schema !== "daari-deepa-view/v1") {
+      throw new Error("Expected a daari-deepa-view/v1 recipe.");
+    }
     if (liveMode) {
       liveRecipeTargets = readRecipeTargets(recipe.targetFrame?.targetsByTreatment);
       liveWindow.revision += 1;
@@ -2203,8 +2245,12 @@ async function applyRecipe() {
       }
     }
     const requestedSource = String(recipe.source || "").trim();
-    if (!liveMode && requestedSource && requestedSource !== "MATREX live" && requestedSource !== datasetHeader?.pattern) await loadDataset(requestedSource);
-    if (!worker || (!liveMode && requestedSource && requestedSource !== "MATREX live" && requestedSource !== datasetHeader?.pattern)) throw new Error("Load the recipe's source successfully before applying its controls.");
+    if (!liveMode && requestedSource && requestedSource !== "MATREX live" && requestedSource !== datasetHeader?.pattern) {
+      await loadDataset(requestedSource);
+    }
+    if (!worker || (!liveMode && requestedSource && requestedSource !== "MATREX live" && requestedSource !== datasetHeader?.pattern)) {
+      throw new Error("Load the recipe's source successfully before applying its controls.");
+    }
     applyRecipeControls(recipe);
     if (workerReady) scheduleDataUpdate(0);
     setStatus("ready", "View recipe applied", "The source, subsets, ordering, labels, analysis gates, and visual settings were restored.");
@@ -2220,21 +2266,10 @@ async function copyRecipe() {
 
 function downloadRecipe() {
   if (!byId("recipe-json").value.trim()) captureRecipe();
-  const blob = new Blob([byId("recipe-json").value], {type: "application/json"});
-  downloadBlob(blob, `daarideepa-view-${new Date().toISOString().slice(0, 10)}.json`);
-}
-
-function escapeHtml(value) {
-  return String(value).replace(/[&<>\"]/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[character]));
-}
-
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = filename; anchor.hidden = true;
-  document.body.appendChild(anchor);
-  anchor.click(); anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  downloadBlob(
+    new Blob([byId("recipe-json").value], {type: "application/json"}),
+    `daarideepa-view-${new Date().toISOString().slice(0, 10)}.json`,
+  );
 }
 
 async function exportNativeReport() {
@@ -2242,97 +2277,59 @@ async function exportNativeReport() {
   cancelPendingReport();
   setMirrorGuide(null);
   const exportButton = byId("export-button");
-  exportButton.disabled = true; exportButton.textContent = "Preparing report…";
+  exportButton.disabled = true;
+  exportButton.textContent = "Preparing report…";
   setStatus("working", "Preparing native report", "Capturing the current linked views and analytical tables locally in your browser.");
-  // A dedicated pass produces every table from one current state, including
-  // optional analyses that may never have been opened or are currently stale.
-  clearTimeout(computeTimer); clearTimeout(deferredAnalysisTimer); clearTimeout(deferredStatisticsTimer);
-  scheduledScope = null; scheduledExtra = {};
+  clearTimeout(computeTimer);
+  clearTimeout(deferredAnalysisTimer);
+  clearTimeout(deferredStatisticsTimer);
+  scheduledScope = null;
+  scheduledExtra = {};
   reportRequestId = queueCompute("report", {quiet: true});
 }
 
-async function captureNativeReport() {
-  const exportButton = byId("export-button");
+async function runReportCapture() {
   reportCapturing = true;
-  const previousInert = shell.inert;
-  shell.inert = true;
-  await new Promise(resolve => requestAnimationFrame(() => resolve()));
   try {
-  const trajectoryImage = snapshotSpatialRenderer(trajectoryRenderer, products.trajectory);
-  if (!trajectoryImage) throw new Error("The trajectory framebuffer was empty; the report was not downloaded.");
-  const sections = [
-    ["Trajectory field", () => trajectoryImage],
-    ["Occupancy", () => snapshotSpatialRenderer(heatmapRenderer, products.heatmap)],
-    ["Local direction", () => snapshotSpatialRenderer(directionRenderer, products.direction)],
-    ["Polar direction", () => snapshotChart(polarRenderer, 700, products.polar)],
-    ["ROI outcomes", () => snapshotChart(roiRenderer, 700, null, 4)],
-    ["Heading over time", () => snapshotChart(headingRenderer, 700, products.heading)],
-    ["Trial metrics", () => snapshotChart(metricsRenderer, 700, null, 4)],
-    ["Velocity", () => snapshotChart(velocityHistogram, 430, null, 1)],
-    ["Displacement", () => snapshotChart(displacementHistogram, 430, null, 1)],
-    ["Transition probability", () => products.transition ? snapshotSpatialRenderer(transitionRenderer, products.transition) : null],
-  ];
-  const figures = [];
-  for (const [title, capture] of sections) {
-    setStatus("working", `Capturing ${title.toLowerCase()}`, "Preparing the self-contained report locally.");
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    const image = capture();
-    if (image) figures.push([title, image]);
-  }
-  const flowSnapshot = products.direction ? {
-    nx: products.direction.nx, nz: products.direction.nz, x0: products.direction.x0,
-    z0: products.direction.z0, bin: products.direction.bin,
-    panelCount: products.direction.panelCount, panelNames: products.direction.panelNames,
-    bounds: products.direction.bounds,
-    angle: Array.from(products.direction.angle), strength: Array.from(products.direction.strength),
-    abundance: Array.from(products.direction.abundance),
-  } : null;
-  const embeddedFlow = JSON.stringify(flowSnapshot).replaceAll("<", "\\u003c");
-  const tableSections = [
-    ["Target choices and exact binomial tests", byId("roi-choice-summary").innerHTML],
-    ["Observation windows", products.windows ? byId("windows-content").innerHTML : ""],
-    ["Inferential statistics", products.statistics ? byId("statistics-content").innerHTML : ""],
-  ].filter(([, content]) => content);
-  const counts = datasetHeader.counts;
-  const embeddedRecipe = JSON.stringify(currentRecipe()).replaceAll("<", "\\u003c");
-  const analyticalTables = JSON.stringify({choice: products.roi?.choice || [], statistics: products.statistics,
-    windows: products.windows, summary: lastSummary}).replaceAll("<", "\\u003c");
-  const mark = document.querySelector(".rail-brand-logo");
-  const logo = document.createElement("canvas");
-  logo.width = logo.height = 96;
-  const logoContext = logo.getContext("2d");
-  if (mark?.complete && mark.naturalWidth && logoContext) logoContext.drawImage(mark, 0, 0, 96, 96);
-  const logoUrl = logo.toDataURL("image/png");
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>daarideepa native report</title>
-    <style>body{margin:24px auto;max-width:1840px;padding:0 24px;color:#18221f;background:#f4f1ea;font:15px system-ui}h1,h2{font-family:Georgia,serif;font-weight:500}header{border-bottom:1px solid #ccc;padding-bottom:16px}.figure{margin:24px 0;padding:16px;background:#fffdf8;border:1px solid #d9d5ca;border-radius:12px;overflow:hidden}.figure h2{margin:0 0 6px}.figure-stage{position:relative;overflow:hidden;min-height:280px;border:1px solid #e5e1d8;background:#fff;cursor:grab;touch-action:none}.figure-stage:active{cursor:grabbing}.figure img{display:block;width:100%;height:auto;image-rendering:auto;transform-origin:0 0;will-change:transform;user-select:none}.figure-hint{display:block;margin:0 0 9px;color:#6b7672}#flow-live{display:block;width:100%;height:auto;background:#fff;border:1px solid #e5e1d8}small{color:#66716d}.statistics-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.statistics-card{padding:12px;border:1px solid #ddd;border-radius:8px}table{width:100%;border-collapse:collapse}th,td{padding:5px;border-top:1px solid #eee;text-align:left;font-size:12px}@media print{body{max-width:none;margin:0;padding:0;background:#fff}.figure{break-before:page;border:0;border-radius:0;margin:0;padding:12mm;overflow:visible}.figure-stage{min-height:0;overflow:visible;border:0}.figure img{max-width:100%;transform:none!important;page-break-inside:avoid}#flow-live{display:none}}</style>
-    <header><h1><img src="${logoUrl}" alt="" width="48" height="48" style="vertical-align:middle;margin-right:10px">daarideepa analysis report</h1><p>${escapeHtml(datasetHeader.pattern)}</p><small>${formatCount(counts.retainedRows)} retained of ${formatCount(counts.sourceRows)} source rows · ${formatCount(counts.segments)} loaded segments · ${formatCount(lastSummary?.visibleSegments || 0)} visible segments · ${formatCount(counts.animals)} animals. Distribution displays use p99 upper limits; calculations retain outliers.</small></header>
-    <script type="application/json" id="view-recipe">${embeddedRecipe}</script><script type="application/json" id="analysis-tables">${analyticalTables}</script>
-    ${figures.map(([title, image]) => `<section class="figure"><h2>${escapeHtml(title)}</h2><small class="figure-hint">Drag to pan · wheel to zoom · double-click to reset</small><div class="figure-stage"><img draggable="false" src="${image}" alt="${escapeHtml(title)}"></div>${title === "Local direction" && flowSnapshot ? '<canvas id="flow-live" aria-label="Animated local direction field"></canvas>' : ""}</section>`).join("")}
-    ${tableSections.map(([title, content]) => `<section class="figure"><h2>${escapeHtml(title)}</h2>${content}</section>`).join("")}
-    <footer><small>Exported ${escapeHtml(new Date().toISOString())}. Images retain local pan and zoom; the flow field is animated from the exported binned vectors. No data leaves this file.</small></footer>
-    <script>const FLOW=${embeddedFlow};document.querySelectorAll('.figure-stage').forEach(stage=>{const image=stage.querySelector('img');let scale=1,x=0,y=0,drag=null;const draw=()=>image.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')';stage.addEventListener('wheel',event=>{event.preventDefault();const rect=stage.getBoundingClientRect(),next=Math.max(1,Math.min(8,scale*Math.exp(-event.deltaY*.001)));x=event.clientX-rect.left-(event.clientX-rect.left-x)*next/scale;y=event.clientY-rect.top-(event.clientY-rect.top-y)*next/scale;scale=next;draw()},{passive:false});stage.addEventListener('pointerdown',event=>{drag={x:event.clientX,y:event.clientY,ox:x,oy:y};stage.setPointerCapture(event.pointerId)});stage.addEventListener('pointermove',event=>{if(!drag)return;x=drag.ox+event.clientX-drag.x;y=drag.oy+event.clientY-drag.y;draw()});stage.addEventListener('pointerup',()=>drag=null);stage.addEventListener('dblclick',()=>{scale=1;x=0;y=0;draw()})});if(FLOW){const canvas=document.getElementById('flow-live'),cols=Math.min(2,FLOW.panelCount),rows=Math.ceil(FLOW.panelCount/cols),cellW=800,cellH=450;canvas.width=cols*cellW;canvas.height=rows*cellH;const ctx=canvas.getContext('2d'),cells=FLOW.nx*FLOW.nz,active=[];let max=1;for(const value of FLOW.abundance)max=Math.max(max,value||0);for(let i=0;i<FLOW.angle.length;i++){if(FLOW.angle[i]==null||!(FLOW.abundance[i]>0))continue;const copies=1+Math.floor(3*Math.sqrt(FLOW.abundance[i]/max));for(let n=0;n<copies;n++)active.push(i)}const particles=Array.from({length:Math.min(3500,active.length*2)},(_,i)=>({cell:active[i%active.length],phase:(i*.61803398875)%1,jitter:((i*16807)%997)/997-.5}));const bounds=FLOW.bounds,pad=34,plotW=cellW-pad*2,plotH=cellH-pad*2,centerX=(bounds.xmin+bounds.xmax)/2,centerZ=(bounds.zmin+bounds.zmax)/2,pixelsPerWorld=Math.min(plotW/Math.max(1e-9,bounds.xmax-bounds.xmin),plotH/Math.max(1e-9,bounds.zmax-bounds.zmin));function frame(time){ctx.fillStyle='rgba(255,255,255,.18)';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.lineCap='round';for(let panel=0;panel<FLOW.panelCount;panel++){const left=(panel%cols)*cellW+pad,top=Math.floor(panel/cols)*cellH+pad;ctx.fillStyle='#26332f';ctx.font='700 15px system-ui';ctx.fillText(FLOW.panelNames[panel]||'All data',left,top-10);ctx.strokeStyle='rgba(60,80,74,.12)';ctx.strokeRect(left,top,plotW,plotH)}for(const p of particles){const panel=Math.floor(p.cell/cells),local=p.cell%cells,ix=local%FLOW.nx,iz=Math.floor(local/FLOW.nx),angle=FLOW.angle[p.cell]*Math.PI/180,strength=FLOW.strength[p.cell]||0,age=(time*.00024+p.phase)%1,cx=FLOW.x0+(ix+.5)*FLOW.bin,cz=FLOW.z0+(iz+.5)*FLOW.bin,length=FLOW.bin*(.3+1.4*strength),dx=Math.sin(angle)*length,dz=Math.cos(angle)*length,left=(panel%cols)*cellW+pad,top=Math.floor(panel/cols)*cellH+pad,px=value=>left+plotW/2+(value-centerX)*pixelsPerWorld,py=value=>top+plotH/2-(value-centerZ)*pixelsPerWorld,x0=px(cx+dx*(age-.18)+p.jitter*FLOW.bin*.35),y0=py(cz+dz*(age-.18)+p.jitter*FLOW.bin*.35),x1=px(cx+dx*age+p.jitter*FLOW.bin*.35),y1=py(cz+dz*age+p.jitter*FLOW.bin*.35);ctx.strokeStyle='oklch(66% .135 '+(((FLOW.angle[p.cell]%360)+360)%360)+')';ctx.globalAlpha=.18+.55*strength;ctx.lineWidth=.7+1.2*Math.sqrt(FLOW.abundance[p.cell]/max);ctx.beginPath();ctx.moveTo(x0,y0);ctx.lineTo(x1,y1);ctx.stroke()}ctx.globalAlpha=1;requestAnimationFrame(frame)}if(active.length)requestAnimationFrame(frame)}</script>`;
-  const blob = new Blob([html], {type: "text/html"});
-  downloadBlob(blob, `daarideepa-report-${new Date().toISOString().slice(0,10)}.html`);
-  setStatus("ready", "Report exported", `${figures.length} figures embedded locally, including ${formatCount(trajectoryRenderer.lastSnapshotInk || 0)} sampled trajectory pixels.`);
-  } catch (error) {
-    setStatus("error", "Report export failed", error.message || String(error));
+    await captureSelfContainedReport({
+      byId,
+      shell,
+      datasetHeader,
+      products,
+      lastSummary,
+      currentRecipe,
+      trajectoryRenderer,
+      heatmapRenderer,
+      directionRenderer,
+      transitionRenderer,
+      polarRenderer,
+      roiRenderer,
+      headingRenderer,
+      metricsRenderer,
+      velocityHistogram,
+      displacementHistogram,
+      numberValue,
+      effectiveDevicePixelRatio,
+      setStatus,
+    });
   } finally {
-    shell.inert = previousInert;
     reportCapturing = false;
-    exportButton.disabled = false; exportButton.textContent = "Export native report";
   }
 }
 
 function updateFraction() {
   const value = numberValue("trial-fraction", 100);
   byId("fraction-output").textContent = `${value}%`;
-  trajectoryRenderer.setFraction(value / 100); polarRenderer.setFraction(value / 100); headingRenderer.setFraction(value / 100);
+  trajectoryRenderer?.setFraction?.(value / 100);
+  polarRenderer?.setFraction?.(value / 100);
+  headingRenderer?.setFraction?.(value / 100);
 }
 
 function renderRingControls() {
   activeRing = rings.length ? Math.max(0, Math.min(rings.length - 1, activeRing)) : 0;
   for (const renderer of spatialRenderers) renderer.activeRing = activeRing;
-  const select = byId("ring-active"); select.replaceChildren();
+  const select = byId("ring-active");
+  select.replaceChildren();
   rings.forEach((_, index) => select.add(new Option(`Ring ${index + 1}`, String(index))));
   if (!rings.length) select.add(new Option("No rings", ""));
   select.value = String(activeRing);
@@ -2340,16 +2337,20 @@ function renderRingControls() {
   byId("ring-delete").disabled = !rings.length;
   byId("ring-quick-delete").disabled = !rings.length;
   byId("curtain-state").textContent = byId("ring-enabled").checked && rings.length
-    ? `${rings.length} curtain ${rings.length === 1 ? "ring" : "rings"}` : "Curtain off";
+    ? `${rings.length} curtain ${rings.length === 1 ? "ring" : "rings"}`
+    : "Curtain off";
   updateCurtainLabels();
 }
 
 function updateCurtainLabels() {
   const enabled = byId("ring-enabled").checked && rings.length;
-  byId("curtain-toggle").innerHTML = `<span class="curtain-icon" aria-hidden="true"></span>Curtain${enabled ? ` · ${rings.length}` : ""}`;
+  byId("curtain-toggle").innerHTML = `<span class="curtain-icon" aria-hidden="true"></span><span class="curtain-label">Curtain${enabled ? ` · ${rings.length}` : ""}</span>`;
   const center = byId("curtain-center");
-  center.classList.toggle("active", !!enabled);
-  center.querySelector("b").textContent = enabled ? `${rings.length} ring${rings.length === 1 ? "" : "s"}` : "Curtain";
+  if (center) {
+    center.classList.toggle("active", Boolean(enabled));
+    const b = center.querySelector("b");
+    if (b) b.textContent = enabled ? `${rings.length} ring${rings.length === 1 ? "" : "s"}` : "Curtain";
+  }
 }
 
 function updateRingControlValues() {
@@ -2358,23 +2359,31 @@ function updateRingControlValues() {
   byId("ring-z").value = Number(ring.z.toFixed(1));
   byId("ring-radius").value = Number(ring.r.toFixed(1));
   const slider = byId("ring-radius-slider");
-  slider.max = Math.max(30, ring.r * 2,
-    Math.abs(datasetHeader?.ranges?.x?.[1] || 0), Math.abs(datasetHeader?.ranges?.z?.[1] || 0));
+  slider.max = Math.max(
+    30,
+    ring.r * 2,
+    Math.abs(datasetHeader?.ranges?.x?.[1] || 0),
+    Math.abs(datasetHeader?.ranges?.z?.[1] || 0),
+  );
   slider.value = ring.r;
 }
 
 function renderPanelOrder(codes = lastSummary?.panelKeys || []) {
   const host = byId("panel-order");
+  if (!host) return;
   host.replaceChildren();
   const key = byId("group-by").value;
   if (key === "all" || !codes.length) {
-    const empty = document.createElement("span"); empty.className = "empty-control";
+    const empty = document.createElement("span");
+    empty.className = "empty-control";
     empty.textContent = key === "all" ? "All data is pooled into one panel." : "No visible panels.";
-    host.appendChild(empty); return;
+    host.appendChild(empty);
+    return;
   }
   const orderKey = byId("mirror-pool").checked ? mirrorOrderKey(key) : key;
   const summaryNames = new Map((lastSummary?.panelKeys || []).map((panelKey, index) => [
-    Number(panelKey), lastSummary?.panelNames?.[index],
+    Number(panelKey),
+    lastSummary?.panelNames?.[index],
   ]));
   const names = orderKey === "mirrorConfig"
     ? (datasetHeader?.displayCategories?.mirrorConfig || datasetHeader?.categories?.mirrorConfig || [])
@@ -2385,26 +2394,41 @@ function renderPanelOrder(codes = lastSummary?.panelKeys || []) {
     scheduleDataUpdate(30);
   };
   codes.map(Number).forEach((code, index) => {
-    const item = document.createElement("div"); item.className = "panel-order-item";
-    item.draggable = true; item.dataset.code = code;
+    const item = document.createElement("div");
+    item.className = "panel-order-item";
+    item.draggable = true;
+    item.dataset.code = code;
     const grip = document.createElement("span"); grip.className = "grip"; grip.textContent = "⋮⋮";
     const text = document.createElement("span");
     text.textContent = summaryNames.get(code) || names[code] || `Panel ${code + 1}`;
     text.title = text.textContent;
     const up = document.createElement("button"); up.type = "button"; up.textContent = "↑"; up.disabled = index === 0;
     const down = document.createElement("button"); down.type = "button"; down.textContent = "↓"; down.disabled = index === codes.length - 1;
-    up.addEventListener("click", () => { const next = codes.map(Number); [next[index - 1], next[index]] = [next[index], next[index - 1]]; commit(next); });
-    down.addEventListener("click", () => { const next = codes.map(Number); [next[index + 1], next[index]] = [next[index], next[index + 1]]; commit(next); });
-    item.addEventListener("dragstart", event => { item.classList.add("dragging"); event.dataTransfer.setData("text/plain", String(code)); });
+    up.addEventListener("click", () => {
+      const next = codes.map(Number);
+      [next[index - 1], next[index]] = [next[index], next[index - 1]];
+      commit(next);
+    });
+    down.addEventListener("click", () => {
+      const next = codes.map(Number);
+      [next[index + 1], next[index]] = [next[index], next[index + 1]];
+      commit(next);
+    });
+    item.addEventListener("dragstart", event => {
+      item.classList.add("dragging");
+      event.dataTransfer.setData("text/plain", String(code));
+    });
     item.addEventListener("dragend", () => item.classList.remove("dragging"));
     item.addEventListener("dragover", event => event.preventDefault());
     item.addEventListener("drop", event => {
       event.preventDefault();
       const moved = Number(event.dataTransfer.getData("text/plain"));
       const next = codes.map(Number).filter(value => value !== moved);
-      next.splice(next.indexOf(code), 0, moved); commit(next);
+      next.splice(next.indexOf(code), 0, moved);
+      commit(next);
     });
-    item.append(grip, text, up, down); host.appendChild(item);
+    item.append(grip, text, up, down);
+    host.appendChild(item);
   });
 }
 
@@ -2419,19 +2443,29 @@ function updateTrajectorySummary(ringStats = null) {
 
 function applyLocalRingObserver(save = false) {
   const enabled = byId("ring-enabled").checked && rings.length > 0;
-  const stats = trajectoryRenderer.setRingObserver(
-    enabled, rings, byId("ring-match").value,
+  const stats = trajectoryRenderer?.setRingObserver?.(
+    enabled,
+    rings,
+    byId("ring-match").value,
     byId("ring-context").checked,
   );
   const activeRenderer = {
-    occupancy: heatmapRenderer, direction: directionRenderer, transitions: transitionRenderer,
+    occupancy: heatmapRenderer,
+    direction: directionRenderer,
+    transitions: transitionRenderer,
   }[currentView];
   for (const renderer of [heatmapRenderer, directionRenderer, transitionRenderer]) {
-    renderer.setRings(rings, enabled, byId("ring-match").value,
-      currentView === "compare" || renderer === activeRenderer);
+    renderer?.setRings?.(
+      rings,
+      enabled,
+      byId("ring-match").value,
+      currentView === "compare" || renderer === activeRenderer,
+    );
   }
+  byId("curtain-state").hidden = !enabled;
   byId("curtain-state").textContent = enabled
-    ? `${rings.length} curtain ${rings.length === 1 ? "ring" : "rings"}` : "Curtain off";
+    ? `${rings.length} curtain ${rings.length === 1 ? "ring" : "rings"}`
+    : "Curtain off";
   updateCurtainLabels();
   updateTrajectorySummary(stats);
   if (save) persistState();
@@ -2442,18 +2476,24 @@ let curtainPreviewTimer = null;
 let curtainPreviewAt = 0;
 function curtainPreviewScope() {
   return {
-    occupancy: "heatmap", direction: "direction", transitions: "transition",
-    polar: "polar", heading: "heading", compare: "overviewPreview",
+    occupancy: "heatmap",
+    direction: "direction",
+    transitions: "transition",
+    polar: "polar",
+    heading: "heading",
+    compare: "overviewPreview",
   }[currentView] || null;
 }
+
 function scheduleCurtainPreview() {
   const scope = curtainPreviewScope();
   if (!scope || currentView === "trajectory" || curtainPreviewTimer || workerBusy) return;
   const panels = Math.max(1, Number(lastSummary?.panels) || 1);
-  const cadence = panels > 8 ? 1200 : (panels > 4 ? 750 : 420);
+  const cadence = panels > 8 ? 1100 : (panels > 4 ? 700 : 380);
   const wait = Math.max(0, cadence - (performance.now() - curtainPreviewAt));
   curtainPreviewTimer = setTimeout(() => {
-    curtainPreviewTimer = null; curtainPreviewAt = performance.now();
+    curtainPreviewTimer = null;
+    curtainPreviewAt = performance.now();
     scheduleCompute(scope, 0, {quiet: true});
   }, wait);
 }
@@ -2466,13 +2506,11 @@ function scheduleLocalRingObserver(final = false, source = null) {
     ringFrame = null;
     applyLocalRingObserver(true);
     transitionSelectionActive = false;
-    transitionRenderer.clearTrajectoryOverlay();
-    // Paths remain a local WebGL observer. Every analytical product is marked
-    // stale so polar, heading, metrics and inference cannot silently show the
-    // pre-curtain population; only the currently open view is rebuilt.
+    transitionRenderer?.clearTrajectoryOverlay?.();
     invalidateCurtainProducts();
     const scope = curtainPreviewScope();
-    if (scope) scheduleCompute(scope, currentView === "compare" ? 220 : 120);
+    if (scope) scheduleCompute(scope, currentView === "compare" ? 200 : 100);
+    refreshActiveFilterPills();
     return;
   }
   if (ringFrame) return;
@@ -2480,13 +2518,16 @@ function scheduleLocalRingObserver(final = false, source = null) {
     ringFrame = null;
     const enabled = byId("ring-enabled").checked && rings.length > 0;
     if (currentView === "trajectory" || currentView === "compare" || source === trajectoryRenderer) {
-      const stats = trajectoryRenderer.setRingObserver(
-        enabled, rings, byId("ring-match").value, byId("ring-context").checked,
+      const stats = trajectoryRenderer?.setRingObserver?.(
+        enabled,
+        rings,
+        byId("ring-match").value,
+        byId("ring-context").checked,
       );
       updateTrajectorySummary(stats);
     }
     for (const renderer of [heatmapRenderer, directionRenderer, transitionRenderer]) {
-      if (renderer !== source) renderer.setRings(rings, enabled, byId("ring-match").value, false);
+      if (renderer && renderer !== source) renderer.setRings?.(rings, enabled, byId("ring-match").value, false);
     }
     if (currentView !== "trajectory") scheduleCurtainPreview();
   });
@@ -2495,96 +2536,48 @@ function scheduleLocalRingObserver(final = false, source = null) {
 function updateActiveRing() {
   if (!rings.length) rings.push({x: 0, z: 0, r: 3});
   rings[activeRing] = {
-    x: numberValue("ring-x"), z: numberValue("ring-z"),
-    r: Math.max(.01, numberValue("ring-radius", 3)),
+    x: numberValue("ring-x"),
+    z: numberValue("ring-z"),
+    r: Math.max(0.01, numberValue("ring-radius", 3)),
   };
   byId("ring-radius-slider").value = rings[activeRing].r;
   scheduleLocalRingObserver(false);
 }
 
-function updatePlaybackTime() {
-  const mode = playbackMode();
-  if (mode === "sequential") {
-    const ordered = visibleSegmentOptions.map(item => item.code);
-    if (!ordered.length) {
-      trajectoryRenderer.setSequentialAccumulate(null, -1);
-      trajectoryRenderer.setTime(Number.POSITIVE_INFINITY);
-      byId("time-output").textContent = "no segments";
-      return;
-    }
-    if (!playbackActive) {
-      trajectoryRenderer.setSequentialAccumulate(null, -1);
-      trajectoryRenderer.setTime(Number.POSITIVE_INFINITY);
-      byId("time-output").textContent = "all segments";
-      return;
-    }
-    const index = sequentialSegmentIndex();
-    const option = visibleSegmentOptions[index];
-    trajectoryRenderer.setSequentialAccumulate(ordered, index);
-    trajectoryRenderer.setTime(Number.POSITIVE_INFINITY);
-    if (option) byId("playback-trial").value = String(option.code);
-    byId("time-output").textContent = option
-      ? `${index + 1} / ${visibleSegmentOptions.length} · + ${option.label}`
-      : "no segments";
-    return;
-  }
-  trajectoryRenderer.setSequentialAccumulate(null, -1);
-  const value = numberValue("time-scrubber", 0);
-  const single = mode === "single";
-  trajectoryRenderer.setPlaybackSegment(single ? Number(byId("playback-trial").value) : -1);
-  trajectoryRenderer.setTime(playbackActive ? value : Number.POSITIVE_INFINITY);
-  byId("time-output").textContent = playbackActive
-    ? `${formatNumber(value, 1)} / ${formatNumber(Number(byId("time-scrubber").max), 1)} s`
-    : (single ? "full segment" : "all time");
-}
+// Mount modular UI controllers
+bindSidebarTabs(byId);
+playback.bindEvents();
 
-function playbackTick(now) {
-  if (!playbackPlaying) { playbackFrame = null; return; }
-  const elapsed = playbackLast ? (now - playbackLast) / 1000 : 0; playbackLast = now;
-  const speed = Math.max(.05, numberValue("playback-speed", 1));
-  if (playbackMode() === "sequential") {
-    const count = Math.max(1, visibleSegmentOptions.length);
-    sequentialAccum += elapsed * speed;
-    let index = sequentialSegmentIndex();
-    while (sequentialAccum >= 1) {
-      sequentialAccum -= 1;
-      index = (index + 1) % count;
-    }
-    byId("time-scrubber").value = index;
-    updatePlaybackTime();
-    playbackFrame = requestAnimationFrame(playbackTick);
-    return;
-  }
-  const maxTime = Number(byId("time-scrubber").max) || 1;
-  let value = numberValue("time-scrubber") + elapsed * speed;
-  if (value >= maxTime) value = 0;
-  byId("time-scrubber").value = value; updatePlaybackTime();
-  playbackFrame = requestAnimationFrame(playbackTick);
-}
+sourceBrowser = mountSourceBrowser({
+  byId,
+  uiStore,
+  loadDataset,
+  liveMode,
+});
 
-function stopPlayback(reset = false) {
-  if (playbackFrame) cancelAnimationFrame(playbackFrame);
-  playbackFrame = null; playbackLast = 0; sequentialAccum = 0;
-  playbackPlaying = false;
-  if (reset) playbackActive = false;
-  if (byId("play-button")) {
-    byId("play-button").textContent = "▶ Play";
-    byId("play-button").setAttribute("aria-pressed", "false");
-  }
-  updatePlaybackTime();
-}
+inspectorTable = mountInspectorAndSummaryTable({
+  byId,
+  uiStore,
+  formatNumber,
+  trajectoryRenderer,
+  setDashboardView,
+  playSingleSegment: seg => playback.playSingleSegment(seg),
+  soloAnimalByIndex,
+  scheduleDataUpdate,
+  renderActiveFilterBar: refreshActiveFilterPills,
+  getVisibleSegmentSet: () => playback.getVisibleSegmentSet(),
+  requestWorkerInspectSegment: seg => {
+    if (!workerReady || !worker || !Number.isInteger(seg) || seg < 0) return;
+    worker.postMessage({type: "inspectSegment", requestId: ++latestInspectRequest, seg});
+  },
+});
 
-byId("source-form").addEventListener("submit", event => { event.preventDefault(); loadDataset(sourceInput.value); });
-byId("load-demo-button").addEventListener("click", () => loadDataset("daarideepa:demo"));
-byId("controls-toggle").addEventListener("click", () => {
+function toggleSidebar() {
   const collapsed = shell.classList.toggle("controls-collapsed");
   if (collapsed) setMirrorGuide(null);
   byId("controls-toggle").setAttribute("aria-expanded", String(!collapsed));
-});
-byId("sidebar-close").addEventListener("click", () => { setMirrorGuide(null); byId("controls-toggle").click(); });
-document.querySelector(".mirror-card").addEventListener("focusout", () => setTimeout(() => {
-  if (!document.querySelector(".mirror-card").contains(document.activeElement)) setMirrorGuide(null);
-}, 0));
+  requestAnimationFrame(() => redrawForPixelRatio());
+}
 
 function setCurtainPalette(open) {
   const palette = byId("curtain-palette");
@@ -2596,59 +2589,126 @@ function setCurtainPalette(open) {
     renderRingControls();
   }
 }
-byId("curtain-toggle").addEventListener("click", () => setCurtainPalette(byId("curtain-palette").hidden));
-byId("curtain-center").addEventListener("click", () => setCurtainPalette(true));
-byId("curtain-close").addEventListener("click", () => setCurtainPalette(false));
-applyButton.addEventListener("click", () => scheduleDataUpdate(0));
-resetViewButton.addEventListener("click", () => {
-  const renderer = spatialRenderers.find(item => item.data && item.host.closest(".lens-panel")?.classList.contains("active"))
-    || spatialRenderers.find(item => item.data) || trajectoryRenderer;
-  renderer.resetView(true);
-  if (liveMode) liveViewFixed = false;
-  recipeViewportPending = false;
-});
+
 function setCleanMode(enabled) {
   shell.classList.toggle("clean-mode", enabled);
   byId("clean-button").textContent = shell.classList.contains("clean-mode") ? "Full view" : "Clean view";
-  for (const renderer of spatialRenderers) renderer.setCleanMode(enabled);
-  setTimeout(() => spatialRenderers.forEach(renderer => { renderer.resize(); renderer.draw(); }), 40);
+  byId("rail-clean-button")?.classList.toggle("active", enabled);
+  for (const renderer of spatialRenderers) renderer.setCleanMode?.(enabled);
+  requestAnimationFrame(() => requestAnimationFrame(redrawForPixelRatio));
 }
+
+function resetSpatialView() {
+  const renderer = spatialRenderers.find(item => item.data && item.host.closest(".lens-panel")?.classList.contains("active"))
+    || spatialRenderers.find(item => item.data)
+    || trajectoryRenderer;
+  renderer?.resetView?.(true);
+  if (liveMode) liveViewFixed = false;
+  recipeViewportPending = false;
+}
+
+const commandPalette = mountCommandPalette({
+  byId,
+  uiStore,
+  getDatasetHeader: () => datasetHeader,
+  getDisplayNames: () => displayNames,
+  setDashboardView,
+  loadDataset,
+  toggleSidebar,
+  setSidebarTab: (tab, open) => setSidebarTab(byId, tab, open),
+  resetView: resetSpatialView,
+  toggleCleanMode: () => setCleanMode(!shell.classList.contains("clean-mode")),
+  toggleCurtain: () => setCurtainPalette(byId("curtain-palette").hidden),
+  toggleMirrorPool: () => {
+    const mp = byId("mirror-pool");
+    if (mp && !mp.disabled) {
+      mp.checked = !mp.checked;
+      scheduleDataUpdate(40);
+    }
+  },
+  clearSubsetOverrides: () => {
+    uiStore.soloSegment = null;
+    uiStore.excludedSegments.clear();
+    inspectorTable?.closePinnedTrial();
+    refreshActiveFilterPills();
+    scheduleDataUpdate(20);
+  },
+  soloAnimalByIndex,
+  downloadActivePlot: () => void downloadActivePlot(),
+  downloadActiveSvg,
+  exportNativeReport: () => void exportNativeReport(),
+  openSourceBrowser: () => sourceBrowser.openSourceBrowser(),
+});
+
+// Wire top-level UI events
+byId("source-form").addEventListener("submit", event => {
+  event.preventDefault();
+  loadDataset(sourceInput.value);
+});
+byId("load-demo-button").addEventListener("click", () => loadDataset("daarideepa:demo"));
+byId("welcome-sample-btn")?.addEventListener("click", () => loadDataset("daarideepa:demo"));
+byId("welcome-browse-btn")?.addEventListener("click", () => sourceBrowser.openSourceBrowser());
+
+byId("controls-toggle").addEventListener("click", toggleSidebar);
+byId("sidebar-close").addEventListener("click", () => {
+  setMirrorGuide(null);
+  if (!shell.classList.contains("controls-collapsed")) toggleSidebar();
+});
+
+document.querySelector(".mirror-card")?.addEventListener("focusout", () => setTimeout(() => {
+  if (!document.querySelector(".mirror-card")?.contains(document.activeElement)) setMirrorGuide(null);
+}, 0));
+
+byId("curtain-toggle").addEventListener("click", () => setCurtainPalette(byId("curtain-palette").hidden));
+byId("curtain-center")?.addEventListener("click", () => setCurtainPalette(true));
+byId("curtain-close").addEventListener("click", () => setCurtainPalette(false));
+applyButton.addEventListener("click", () => scheduleDataUpdate(0));
+resetViewButton.addEventListener("click", resetSpatialView);
 byId("clean-button").addEventListener("click", () => setCleanMode(!shell.classList.contains("clean-mode")));
 byId("clean-exit").addEventListener("click", () => setCleanMode(false));
-document.addEventListener("keydown", event => { if (event.key === "Escape" && shell.classList.contains("clean-mode")) setCleanMode(false); });
+
 byId("export-button").addEventListener("click", exportNativeReport);
 byId("download-choice-button").addEventListener("click", exportChoiceCounts);
-byId("download-plot-button").addEventListener("click", downloadActivePlot);
+byId("download-plot-button").addEventListener("click", () => void downloadActivePlot());
+byId("download-svg-button")?.addEventListener("click", downloadActiveSvg);
+
 byId("recipe-capture").addEventListener("click", captureRecipe);
 byId("recipe-apply").addEventListener("click", applyRecipe);
 byId("recipe-copy").addEventListener("click", () => copyRecipe().catch(error => setStatus("error", "Could not copy recipe", error.message)));
 byId("recipe-download").addEventListener("click", downloadRecipe);
 byId("label-axis").addEventListener("change", renderDisplayLabels);
+
 byId("group-by").addEventListener("change", () => {
   const grouped = byId("group-by").value;
-  if (["config", "scene", "vr", "fly", "folder"].includes(grouped)) {
+  if (activeCategoryKeys(datasetHeader).includes(grouped)) {
     byId("label-axis").value = grouped;
     renderDisplayLabels();
   }
-  renderMirrorPairs(); setMirrorGuide(null);
+  renderMirrorPairs();
+  setMirrorGuide(null);
   renderPanelOrder([]);
 });
+
 for (const button of document.querySelectorAll("[data-view-button]")) {
   button.addEventListener("click", () => setDashboardView(button.dataset.viewButton));
 }
 for (const button of document.querySelectorAll("[data-layer-button]")) {
   button.addEventListener("click", () => setDashboardView(button.dataset.layerButton));
 }
+
 function stepDashboardView(delta) {
   const views = [...document.querySelectorAll("[data-view-button]")].map(button => button.dataset.viewButton);
   const currentRailView = ["trajectory", "occupancy", "direction", "polar", "transitions", "compare"].includes(currentView)
-    ? "trajectory" : currentView;
+    ? "trajectory"
+    : currentView;
   const index = Math.max(0, views.indexOf(currentRailView));
   setDashboardView(views[(index + delta + views.length) % views.length]);
 }
+
 byId("view-prev").addEventListener("click", () => stepDashboardView(-1));
 byId("view-next").addEventListener("click", () => stepDashboardView(1));
 byId("overview-grouping").addEventListener("change", () => scheduleCompute("overview", 0));
+
 let railWheelLocked = false;
 byId("workspace").addEventListener("wheel", event => {
   const onRail = event.target.closest(".view-rail-track, .rail-context");
@@ -2659,61 +2719,190 @@ byId("workspace").addEventListener("wheel", event => {
   stepDashboardView((Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY) > 0 ? 1 : -1);
   setTimeout(() => { railWheelLocked = false; }, 320);
 }, {passive: false});
+
 let panelResizeFrame = null;
 window.addEventListener("resize", () => {
   cancelAnimationFrame(panelResizeFrame);
   panelResizeFrame = requestAnimationFrame(updatePanelGridSizing);
 });
+
+// Unified Global Keyboard Shortcuts
 document.addEventListener("keydown", event => {
-  if (event.target.closest("input, select, textarea") || event.metaKey || event.ctrlKey) return;
+  // Cmd+K / Ctrl+K opens or closes the Command Palette from anywhere
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if (commandPalette.isCmdkOpen()) commandPalette.closeCmdk();
+    else commandPalette.openCmdk();
+    return;
+  }
+
+  if (event.key === "Escape") {
+    if (commandPalette.isCmdkOpen()) { event.preventDefault(); commandPalette.closeCmdk(); return; }
+    if (commandPalette.isShortcutsOpen()) { event.preventDefault(); commandPalette.closeShortcuts(); return; }
+    if (byId("source-popover")?.open) { event.preventDefault(); byId("source-popover").open = false; return; }
+    if (!byId("curtain-palette")?.hidden) { event.preventDefault(); setCurtainPalette(false); return; }
+    const openContext = document.querySelector(".context-settings[open]");
+    if (openContext) { event.preventDefault(); openContext.open = false; return; }
+    if (shell.classList.contains("clean-mode")) { event.preventDefault(); setCleanMode(false); return; }
+    if (!byId("pinned-inspector")?.hidden) { event.preventDefault(); inspectorTable.closePinnedTrial(); return; }
+    if (uiStore.soloSegment != null) { event.preventDefault(); inspectorTable.clearSoloSegment(); return; }
+    return;
+  }
+
+  if (event.target.closest('input, select, textarea, [contenteditable="true"]') || event.metaKey || event.ctrlKey || event.altKey) {
+    return;
+  }
+
+  if (event.key === "/") {
+    event.preventDefault();
+    commandPalette.openCmdk();
+    return;
+  }
+  if (event.key === "?") {
+    event.preventDefault();
+    if (commandPalette.isShortcutsOpen()) commandPalette.closeShortcuts();
+    else commandPalette.openShortcuts();
+    return;
+  }
+
+  const lower = event.key.toLowerCase();
+  if (lower === "f") {
+    event.preventDefault();
+    toggleSidebar();
+    return;
+  }
+  if (event.key >= "1" && event.key <= "7") {
+    const targets = ["trajectory", "roi", "windows", "heading", "metrics", "statistics", "diagnostics"];
+    const chosen = targets[Number(event.key) - 1];
+    if (chosen) {
+      event.preventDefault();
+      setDashboardView(chosen);
+    }
+    return;
+  }
+  if (event.key === " " && !event.target.closest("button, summary, a")) {
+    event.preventDefault();
+    playback.togglePlayback();
+    return;
+  }
+  if ((event.key === "{" || (event.shiftKey && event.code === "BracketLeft"))) {
+    if (sourceBrowser.stepSibling(-1)) event.preventDefault();
+    return;
+  }
+  if ((event.key === "}" || (event.shiftKey && event.code === "BracketRight"))) {
+    if (sourceBrowser.stepSibling(1)) event.preventDefault();
+    return;
+  }
+  if (event.key === "[" || event.key === "]") {
+    event.preventDefault();
+    playback.stepPlaybackSegment(event.key === "]" ? 1 : -1);
+    return;
+  }
+  if (lower === "r") {
+    event.preventDefault();
+    resetSpatialView();
+    return;
+  }
+  if (lower === "c") {
+    event.preventDefault();
+    setCleanMode(!shell.classList.contains("clean-mode"));
+    return;
+  }
+  if (lower === "o") {
+    event.preventDefault();
+    setCurtainPalette(byId("curtain-palette").hidden);
+    return;
+  }
+  if (lower === "m") {
+    const mp = byId("mirror-pool");
+    if (mp && !mp.disabled) {
+      event.preventDefault();
+      mp.checked = !mp.checked;
+      scheduleDataUpdate(40);
+    }
+    return;
+  }
+
   const spatialViews = ["trajectory", "occupancy", "direction", "polar", "transitions", "compare"];
   if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && spatialViews.includes(currentView)) {
+    event.preventDefault();
     const delta = event.key === "ArrowRight" ? 1 : -1;
     const index = spatialViews.indexOf(currentView);
     setDashboardView(spatialViews[(index + delta + spatialViews.length) % spatialViews.length]);
-  } else if (event.key === "ArrowDown" || (event.key === "ArrowRight" && !spatialViews.includes(currentView))) stepDashboardView(1);
-  else if (event.key === "ArrowUp" || (event.key === "ArrowLeft" && !spatialViews.includes(currentView))) stepDashboardView(-1);
-  else if (event.key.toLowerCase() === "c") setCurtainPalette(byId("curtain-palette").hidden);
+  } else if (event.key === "ArrowDown" || (event.key === "ArrowRight" && !spatialViews.includes(currentView))) {
+    event.preventDefault();
+    stepDashboardView(1);
+  } else if (event.key === "ArrowUp" || (event.key === "ArrowLeft" && !spatialViews.includes(currentView))) {
+    event.preventDefault();
+    stepDashboardView(-1);
+  }
 });
-for (const details of document.querySelectorAll(".context-settings")) details.addEventListener("toggle", () => {
-  if (!details.open) return;
-  setCurtainPalette(false);
-  for (const other of document.querySelectorAll(".context-settings[open]")) if (other !== details) other.open = false;
-});
+
+for (const details of document.querySelectorAll(".context-settings")) {
+  details.addEventListener("toggle", () => {
+    if (!details.open) return;
+    setCurtainPalette(false);
+    for (const other of document.querySelectorAll(".context-settings[open]")) {
+      if (other !== details) other.open = false;
+    }
+  });
+}
+
 byId("source-popover").addEventListener("toggle", () => {
   if (!byId("source-popover").open) return;
   setCurtainPalette(false);
   for (const details of document.querySelectorAll(".context-settings[open]")) details.open = false;
 });
+
 byId("animals-all").addEventListener("click", () => {
-  animalVisibility.fill(true); renderAnimalVisibility(); applyAnimalVisibility();
+  animalVisibility.fill(true);
+  renderAnimalVisibility();
+  applyAnimalVisibility();
+  refreshActiveFilterPills();
 });
 byId("animals-none").addEventListener("click", () => {
-  animalVisibility.fill(false); renderAnimalVisibility(); applyAnimalVisibility();
+  animalVisibility.fill(false);
+  renderAnimalVisibility();
+  applyAnimalVisibility();
+  refreshActiveFilterPills();
 });
 byId("animals-invert").addEventListener("click", () => {
   animalVisibility = animalVisibility.map(value => value === false);
-  renderAnimalVisibility(); applyAnimalVisibility();
+  renderAnimalVisibility();
+  applyAnimalVisibility();
+  refreshActiveFilterPills();
 });
+byId("animal-search-input")?.addEventListener("input", () => renderAnimalVisibility());
+
 byId("trial-fraction").addEventListener("input", updateFraction);
 byId("resample-button").addEventListener("click", () => {
   sampleSeed += 1;
-  delete products.trajectory; delete products.polar; delete products.heading;
+  delete products.trajectory;
+  delete products.polar;
+  delete products.heading;
   const scope = scopeForCurrentView();
   if (["trajectory", "polar", "heading", "overview"].includes(scope)) scheduleCompute(scope);
 });
 byId("roi-show").addEventListener("change", () => {
-  for (const renderer of spatialRenderers) renderer.setRoisVisible(byId("roi-show").checked);
+  for (const renderer of spatialRenderers) renderer.setRoisVisible?.(byId("roi-show").checked);
 });
+
 byId("ring-enabled").addEventListener("change", () => scheduleLocalRingObserver(true));
 byId("ring-context").addEventListener("change", () => applyLocalRingObserver(true));
 byId("ring-match").addEventListener("change", () => scheduleLocalRingObserver(true));
-byId("ring-active").addEventListener("change", () => { activeRing = Number(byId("ring-active").value) || 0; renderRingControls(); });
+byId("ring-active").addEventListener("change", () => {
+  activeRing = Number(byId("ring-active").value) || 0;
+  renderRingControls();
+});
 for (const id of ["ring-x", "ring-z", "ring-radius"]) {
   byId(id).addEventListener("input", updateActiveRing);
   byId(id).addEventListener("change", () => scheduleLocalRingObserver(true));
   byId(id).addEventListener("keydown", event => {
-    if (event.key === "Enter") { event.preventDefault(); scheduleLocalRingObserver(true); byId(id).blur(); }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      scheduleLocalRingObserver(true);
+      byId(id).blur();
+    }
   });
 }
 byId("ring-radius-slider").addEventListener("input", () => {
@@ -2721,28 +2910,39 @@ byId("ring-radius-slider").addEventListener("input", () => {
   updateActiveRing();
 });
 byId("ring-radius-slider").addEventListener("change", () => scheduleLocalRingObserver(true));
+
 function addRing() {
-  const current = rings[activeRing] || {x:0,z:0,r:3}; rings.push({...current, x: current.x + current.r * .5}); activeRing = rings.length - 1;
+  const current = rings[activeRing] || {x: 0, z: 0, r: 3};
+  rings.push({...current, x: current.x + current.r * 0.5});
+  activeRing = rings.length - 1;
   byId("ring-enabled").checked = true;
-  renderRingControls(); scheduleLocalRingObserver(true);
+  renderRingControls();
+  scheduleLocalRingObserver(true);
 }
 byId("ring-add").addEventListener("click", addRing);
 byId("ring-quick-add").addEventListener("click", addRing);
 byId("ring-delete").addEventListener("click", () => deleteRing(activeRing));
 byId("ring-quick-delete").addEventListener("click", () => deleteRing(activeRing));
+
 for (const id of ["heat-metric", "heat-scale", "heat-range-mode", "heat-cmin", "heat-cmax"]) {
   byId(id).addEventListener(id.startsWith("heat-c") ? "input" : "change", () => {
-    applyHeatmapVisuals(); persistState();
+    applyHeatmapVisuals();
+    persistState();
   });
 }
-for (const id of ["flow-metric", "flow-color-mode", "flow-velocity-mode", "flow-range-mode", "flow-cmin", "flow-cmax",
-  "particle-rate", "trail-length", "flow-speed", "flow-variability"]) {
+for (const id of [
+  "flow-metric", "flow-color-mode", "flow-velocity-mode", "flow-range-mode",
+  "flow-cmin", "flow-cmax", "particle-rate", "trail-length", "flow-speed", "flow-variability",
+]) {
   const event = ["flow-metric", "flow-color-mode", "flow-velocity-mode", "flow-range-mode"].includes(id) ? "change" : "input";
-  byId(id).addEventListener(event, () => { applyDirectionVisuals(); persistState(); });
+  byId(id).addEventListener(event, () => {
+    applyDirectionVisuals();
+    persistState();
+  });
 }
 for (const id of ["trajectory-width", "trajectory-opacity"]) {
   byId(id).addEventListener("input", () => {
-    trajectoryRenderer.setLineStyle(numberValue("trajectory-width", 1.1), numberValue("trajectory-opacity", .5));
+    trajectoryRenderer?.setLineStyle?.(numberValue("trajectory-width", 1.1), numberValue("trajectory-opacity", 0.5));
     persistState();
   });
 }
@@ -2751,9 +2951,9 @@ for (const id of ["transition-outcome", "transition-display", "transition-suppor
 }
 for (const id of ["transition-path-width", "transition-path-opacity"]) {
   byId(id).addEventListener("input", () => {
-    transitionRenderer.setOverlayStyle(
+    transitionRenderer?.setOverlayStyle?.(
       numberValue("transition-path-width", 1.4),
-      numberValue("transition-path-opacity", .42),
+      numberValue("transition-path-opacity", 0.42),
     );
     persistState();
   });
@@ -2764,16 +2964,17 @@ byId("transition-axis").addEventListener("change", () => {
   scheduleCompute("transition", 20);
 });
 byId("window-show").addEventListener("change", () => {
-  trajectoryRenderer.setObservationWindows(byId("window-show").checked ? observationWindows() : []);
+  trajectoryRenderer?.setObservationWindows?.(byId("window-show").checked ? observationWindows() : []);
   persistState();
 });
 byId("spatial-grid").addEventListener("change", () => {
-  for (const renderer of spatialRenderers) renderer.setGridVisible(byId("spatial-grid").checked);
+  for (const renderer of spatialRenderers) renderer.setGridVisible?.(byId("spatial-grid").checked);
 });
 byId("show-marginals").addEventListener("change", () => {
-  for (const renderer of spatialRenderers) renderer.setMarginalsVisible(byId("show-marginals").checked);
+  for (const renderer of spatialRenderers) renderer.setMarginalsVisible?.(byId("show-marginals").checked);
   persistState();
 });
+
 for (const id of ["mirror-axis", "mirror-coordinate"]) {
   byId(id).addEventListener("focus", () => setMirrorGuide({}));
   byId(id).addEventListener("input", () => {
@@ -2785,7 +2986,8 @@ for (const id of ["mirror-axis", "mirror-coordinate"]) {
     mirrorAxis = byId("mirror-axis").value === "z" ? "z" : "x";
     mirrorCoordinate = numberValue("mirror-coordinate", 0);
     saveMirrorPreferences();
-    if (byId("mirror-pool").checked) scheduleDataUpdate(80); else persistState();
+    if (byId("mirror-pool").checked) scheduleDataUpdate(80);
+    else persistState();
   });
 }
 byId("mirror-pair-add").addEventListener("click", () => {
@@ -2794,73 +2996,51 @@ byId("mirror-pair-add").addEventListener("click", () => {
   if (count < 2) return;
   const used = new Set(activeMirrorRules().flatMap(rule => [Number(rule.reference), Number(rule.reflected)]));
   const available = Array.from({length: count}, (_, code) => code).filter(code => !used.has(code));
-  mirrorRules.push({reference: available[0] ?? 0,
-    reflected: available[1] ?? (available[0] === 0 ? 1 : 0), groupBy: key});
-  renderMirrorPairs(); setMirrorGuide(activeMirrorRules().at(-1));
+  mirrorRules.push({
+    reference: available[0] ?? 0,
+    reflected: available[1] ?? (available[0] === 0 ? 1 : 0),
+    groupBy: key,
+  });
+  renderMirrorPairs();
+  setMirrorGuide(activeMirrorRules().at(-1));
   saveMirrorPreferences();
   persistState();
 });
 byId("mirror-pair-clear").addEventListener("click", () => {
   const key = mirrorGroupKey();
   mirrorRules = mirrorRules.filter(rule => (rule.groupBy || "config") !== key);
-  renderMirrorPairs(); setMirrorGuide(null); saveMirrorPreferences();
+  renderMirrorPairs();
+  setMirrorGuide(null);
+  saveMirrorPreferences();
   scheduleDataUpdate(80);
-});
-byId("time-scrubber").addEventListener("input", () => {
-  playbackActive = true; updatePlaybackTime();
-});
-byId("playback-scope").addEventListener("change", () => {
-  sequentialAccum = 0;
-  byId("time-scrubber").value = 0;
-  playbackActive = playbackMode() === "sequential";
-  updatePlaybackScope();
-  persistState();
-});
-byId("playback-trial").addEventListener("change", () => {
-  if (playbackMode() === "sequential") {
-    const index = visibleSegmentOptions.findIndex(
-      item => item.code === Number(byId("playback-trial").value),
-    );
-    if (index >= 0) byId("time-scrubber").value = index;
-    playbackActive = true;
-    updatePlaybackScope();
-    return;
-  }
-  byId("time-scrubber").value = 0; updatePlaybackScope();
-});
-byId("trial-prev").addEventListener("click", () => stepPlaybackSegment(-1));
-byId("trial-next").addEventListener("click", () => stepPlaybackSegment(1));
-byId("playback-cap").addEventListener("change", () => {
-  updatePlaybackLimit(); scheduleCompute("playback", 20);
-});
-byId("play-button").addEventListener("click", () => {
-  if (playbackPlaying) { stopPlayback(); return; }
-  if (playbackMode() === "sequential") {
-    if (!visibleSegmentOptions.length) return;
-    if (!playbackActive) byId("time-scrubber").value = 0;
-    sequentialAccum = 0;
-  } else {
-    const maximum = Number(byId("time-scrubber").max) || 1;
-    if (!playbackActive || numberValue("time-scrubber") >= maximum) byId("time-scrubber").value = 0;
-  }
-  playbackActive = true; playbackPlaying = true;
-  byId("play-button").textContent = "❚❚ Pause";
-  byId("play-button").setAttribute("aria-pressed", "true");
-  playbackLast = 0; updatePlaybackTime(); playbackFrame = requestAnimationFrame(playbackTick);
 });
 
 for (const id of ["angle-source", "polar-angle-source"]) {
-  byId(id).addEventListener("change", event => { syncAngleSourceControls(event.target.value); syncQuickPills(); });
+  byId(id).addEventListener("change", event => {
+    syncAngleSourceControls(event.target.value);
+    syncQuickPills();
+  });
 }
 syncAngleSourceControls(byId("angle-source").value);
 
 for (const id of ["unit-scale", "unit-name"]) {
   byId(id).addEventListener("change", () => {
     if (liveMode) liveUnitsFixed = true;
-    applyDisplayUnits(true); persistState();
+    else {
+      uiStore.userModifiedUnits = true;
+      uiStore.autoUnitsApplied = false;
+      if (byId("unit-auto-badge")) byId("unit-auto-badge").hidden = true;
+    }
+    applyDisplayUnits(true);
+    persistState();
   });
   byId(id).addEventListener("input", () => {
     if (liveMode) liveUnitsFixed = true;
+    else {
+      uiStore.userModifiedUnits = true;
+      uiStore.autoUnitsApplied = false;
+      if (byId("unit-auto-badge")) byId("unit-auto-badge").hidden = true;
+    }
     applyDisplayUnits(true);
   });
 }
@@ -2868,7 +3048,8 @@ for (const id of ["fig-panel-width", "fig-panel-height"]) {
   byId(id).addEventListener("change", () => persistState());
 }
 byId("plot-host-height").addEventListener("change", () => {
-  applyPlotHostHeight(true); persistState();
+  applyPlotHostHeight(true);
+  persistState();
 });
 applyDisplayUnits(false);
 applyPlotHostHeight(false);
@@ -2884,34 +3065,46 @@ for (const control of document.querySelectorAll("[data-scope]")) {
     let scope = control.dataset.scope;
     if (control.id === "minimum-flight-percent") {
       control.value = Math.min(100, Math.max(0, optionalNumber(control.id) ?? 80));
-      if (!byId("flight-only").checked) { persistState(); return; }
+      if (!byId("flight-only").checked) {
+        persistState();
+        return;
+      }
     }
     if (scope === "flight") {
       const threshold = optionalNumber(control.id);
       control.value = threshold == null ? "" : Math.max(0, threshold);
       scope = byId("flight-only").checked ? "full" : "color";
     }
-    if (scope === "layout") { updateColumns(); persistState(); return; }
-    const hadPendingWork = workerBusy || !!pendingCompute || !!scheduledScope;
+    if (scope === "layout") {
+      updateColumns();
+      persistState();
+      return;
+    }
+    const hadPendingWork = workerBusy || Boolean(pendingCompute) || Boolean(scheduledScope);
     cancelPendingReport();
-    // Reject in-flight results immediately, before the debounce expires. An
-    // old background result must never repopulate a newly invalidated cache.
-    latestRequest += 1; pendingCompute = null;
-    clearTimeout(computeTimer); scheduledScope = null; scheduledExtra = {};
+    latestRequest += 1;
+    pendingCompute = null;
+    clearTimeout(computeTimer);
+    scheduledScope = null;
+    scheduledExtra = {};
     if (control.id === "roi-null-probability") {
-      control.value = Math.max(0, Math.min(1, optionalNumber("roi-null-probability") ?? .5));
+      control.value = Math.max(0, Math.min(1, optionalNumber("roi-null-probability") ?? 0.5));
     }
     persistState();
     if (scope === "windows") {
-      trajectoryRenderer.setObservationWindows(byId("window-show").checked ? observationWindows() : []);
+      trajectoryRenderer?.setObservationWindows?.(byId("window-show").checked ? observationWindows() : []);
       delete products.windows;
       if (currentView === "windows") scheduleCompute("windows", 40);
       else armDeferredAnalysis();
-    }
-    else if (scope === "full" || scope === "movement") scheduleDataUpdate(scope === "full" ? 180 : 80);
-    else if (scope === "spatial") {
-      delete products.heatmap; delete products.direction; delete products.transition;
-      if (["occupancy", "direction", "transitions", "compare"].includes(currentView)) scheduleCompute(scopeForCurrentView(), 80);
+    } else if (scope === "full" || scope === "movement") {
+      scheduleDataUpdate(scope === "full" ? 140 : 70);
+    } else if (scope === "spatial") {
+      delete products.heatmap;
+      delete products.direction;
+      delete products.transition;
+      if (["occupancy", "direction", "transitions", "compare"].includes(currentView)) {
+        scheduleCompute(scopeForCurrentView(), 70);
+      }
     } else {
       const dependencies = new Set(scopeProducts[scope] || []);
       for (const product of dependencies) delete products[product];
@@ -2921,13 +3114,14 @@ for (const control of document.querySelectorAll("[data-scope]")) {
       }
       const visibleScope = scopeForCurrentView();
       const visibleProducts = scopeProducts[visibleScope] || [];
-      if (visibleProducts.some(product => dependencies.has(product))) scheduleCompute(visibleScope, 80);
+      if (visibleProducts.some(product => dependencies.has(product))) scheduleCompute(visibleScope, 70);
       else armDeferredAnalysis();
     }
-    if (hadPendingWork && !scheduledScope) scheduleCompute(scopeForCurrentView(), 80);
+    if (hadPendingWork && !scheduledScope) scheduleCompute(scopeForCurrentView(), 70);
   });
 }
 
+// Drag-and-drop & folder/file picker ingest
 const DROP_SUPPORTED_RE = /\.(?:csv(?:\.gz)?|json)$/i;
 const DROP_CSV_RE = /\.csv(?:\.gz)?$/i;
 
@@ -3009,6 +3203,7 @@ byId("folder-picker")?.addEventListener("change", async event => {
     const items = collectPickedFiles(input.files);
     if (items.length) await handleFileCollection(items, "selected-folder");
   } catch (error) {
+    sourceBrowser?.showSourceError(error.message);
     setStatus("error", "Could not load the selected folder", error.message);
   } finally {
     input.value = "";
@@ -3020,6 +3215,7 @@ byId("files-picker")?.addEventListener("change", async event => {
     const items = collectPickedFiles(input.files);
     if (items.length) await handleFileCollection(items, "selected-csvs");
   } catch (error) {
+    sourceBrowser?.showSourceError(error.message);
     setStatus("error", "Could not load the selected files", error.message);
   } finally {
     input.value = "";
@@ -3034,20 +3230,27 @@ function isExternalFileDrag(event) {
 }
 window.addEventListener("dragenter", event => {
   if (liveMode || !isExternalFileDrag(event)) return;
-  event.preventDefault(); dragDepth += 1; dropOverlay.hidden = false;
+  event.preventDefault();
+  dragDepth += 1;
+  dropOverlay.hidden = false;
 });
 window.addEventListener("dragover", event => {
   if (liveMode || !isExternalFileDrag(event)) return;
-  event.preventDefault(); event.dataTransfer.dropEffect = "copy"; dropOverlay.hidden = false;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+  dropOverlay.hidden = false;
 });
 window.addEventListener("dragleave", event => {
   if (!dragDepth) return;
-  event.preventDefault(); dragDepth = Math.max(0, dragDepth - 1);
+  event.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
   if (!dragDepth) dropOverlay.hidden = true;
 });
 window.addEventListener("drop", async event => {
   if (liveMode || !isExternalFileDrag(event)) return;
-  event.preventDefault(); dragDepth = 0; dropOverlay.hidden = true;
+  event.preventDefault();
+  dragDepth = 0;
+  dropOverlay.hidden = true;
   byId("source-popover").open = false;
   try {
     const items = await collectDroppedItems(event.dataTransfer);
@@ -3055,8 +3258,10 @@ window.addEventListener("drop", async event => {
       await handleFileCollection(items, "dropped-files");
       return;
     }
-    const uriList = (event.dataTransfer?.getData("text/uri-list") || "").split(/\r?\n/)
-      .map(line => line.trim()).find(line => line && !line.startsWith("#"));
+    const uriList = (event.dataTransfer?.getData("text/uri-list") || "")
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .find(line => line && !line.startsWith("#"));
     if (uriList && uriList.toLowerCase().startsWith("file://")) {
       sourceInput.value = uriList;
       await loadDataset(uriList);
@@ -3064,10 +3269,12 @@ window.addEventListener("drop", async event => {
     }
     throw new Error("No .csv or .csv.gz files were found in that drop.");
   } catch (error) {
+    sourceBrowser?.showSourceError(error.message);
     setStatus("error", "Could not load the dropped data", error.message);
   }
 });
 
+// Live MATREX telemetry mode
 const liveWindow = liveMode ? new LiveWindow() : null;
 let liveRecipeTargets = {};
 let pendingLiveRecipe = null;
@@ -3080,34 +3287,61 @@ let liveClearPending = false;
 let livePublisher = null;
 
 function readRecipeTargets(targets) {
-  return Object.fromEntries(Object.entries(targets || {}).slice(0, 256)
-    .filter(([, value]) => Array.isArray(value))
-    .map(([key, values]) => [key, values.slice(0, 32)
-      .filter(target => Number.isFinite(target?.x) && Number.isFinite(target?.z))
-      .map(({x, z, r, angle, scale, type, side}) => ({x, z, r, angle, scale,
-        type: typeof type === "string" ? type.slice(0, 120) : "Target",
-        side: side === "left" || side === "right" ? side : x < 0 ? "left" : x > 0 ? "right" : "center"}))]));
+  return Object.fromEntries(
+    Object.entries(targets || {})
+      .slice(0, 256)
+      .filter(([, value]) => Array.isArray(value))
+      .map(([key, values]) => [
+        key,
+        values
+          .slice(0, 32)
+          .filter(target => Number.isFinite(target?.x) && Number.isFinite(target?.z))
+          .map(({x, z, r, angle, scale, type, side}) => ({
+            x,
+            z,
+            r,
+            angle,
+            scale,
+            type: typeof type === "string" ? type.slice(0, 120) : "Target",
+            side: side === "left" || side === "right" ? side : (x < 0 ? "left" : (x > 0 ? "right" : "center")),
+          })),
+      ]),
+  );
 }
 
 function refreshLiveCategories(previous) {
-  const keys = ["config", "scene", "vr", "fly", "folder", "animal"];
-  if (keys.every(key => JSON.stringify(previous.categories[key]) === JSON.stringify(datasetHeader.categories[key]))) return;
+  const keys = [...activeCategoryKeys(datasetHeader), "animal"];
+  if (keys.every(key => JSON.stringify(previous.categories?.[key]) === JSON.stringify(datasetHeader.categories?.[key]))) return;
   const selections = Object.fromEntries(keys.slice(0, -1).map(key => {
-    const choices = filterChoices(key), all = choices.every(choice => choice.checked);
-    return [key, all ? null : new Set(choices.filter(choice => choice.checked)
-      .map(choice => previous.categories[key][Number(choice.value)]))];
+    const choices = filterChoices(key);
+    const all = choices.every(choice => choice.checked);
+    return [
+      key,
+      all ? null : new Set(choices.filter(choice => choice.checked).map(choice => previous.categories?.[key]?.[Number(choice.value)])),
+    ];
   }));
-  const oldVisibility = new Map(previous.categories.animal.map((label, index) => [label, animalVisibility[index]]));
+  const oldVisibility = new Map((previous.categories?.animal || []).map((label, index) => [label, animalVisibility[index]]));
   for (const key of keys) {
-    const previousNames = new Map(previous.categories[key].map((label, index) => [label, displayNames[key]?.[index] || label]));
-    displayNames[key] = datasetHeader.categories[key].map(label => previousNames.get(label) || label);
+    const previousNames = new Map((previous.categories?.[key] || []).map((label, index) => [label, displayNames[key]?.[index] || label]));
+    displayNames[key] = (datasetHeader.categories?.[key] || []).map(label => previousNames.get(label) || label);
   }
-  remapCategoryCodes(previous.categories);
-  populateCategories();
+  remapCategoryCodes(previous.categories || {});
+  populateCategoryChecklists({
+    byId,
+    datasetHeader,
+    displayNames,
+    filterChoices,
+    setFilterSelection,
+    scheduleDataUpdate,
+  });
   for (const [key, selected] of Object.entries(selections)) {
-    if (selected) for (const choice of filterChoices(key)) choice.checked = selected.has(datasetHeader.categories[key][Number(choice.value)]);
+    if (selected) {
+      for (const choice of filterChoices(key)) {
+        choice.checked = selected.has(datasetHeader.categories?.[key]?.[Number(choice.value)]);
+      }
+    }
   }
-  animalVisibility = datasetHeader.categories.animal.map(label => oldVisibility.get(label) !== false);
+  animalVisibility = (datasetHeader.categories?.animal || []).map(label => oldVisibility.get(label) !== false);
   renderAnimalVisibility();
   renderDisplayLabels();
   renderMirrorPairs();
@@ -3115,17 +3349,30 @@ function refreshLiveCategories(previous) {
 
 function refreshLive(force = false) {
   force ||= liveClearPending;
-  if ((livePaused && !force) || workerBusy || pendingCompute || scheduledScope || reportCapturing
-      || (worker && !workerReady) || liveRenderedRevision === liveWindow.revision) return;
+  if (
+    (livePaused && !force)
+    || workerBusy
+    || pendingCompute
+    || scheduledScope
+    || reportCapturing
+    || (worker && !workerReady)
+    || liveRenderedRevision === liveWindow.revision
+  ) {
+    return;
+  }
   if (!force && transitionSelectionActive && liveRenderedBoundary === liveWindow.boundary) return;
   const now = performance.now();
   const cadence = ["trajectory", "heading", "compare"].includes(currentView) ? 750 : 4000;
   if (!force && liveRenderedBoundary === liveWindow.boundary && now - liveLastRefresh < cadence) return;
   const {header, columns} = liveWindow.dataset({...liveRecipeTargets, ...liveTargets});
   liveClearPending = false;
+  document.body.dataset.liveEmpty = String(!(header.counts.retainedRows > 0));
   if (!datasetHeader && !header.counts.retainedRows) return;
   const previous = datasetHeader;
   datasetHeader = header;
+  if (header.counts.retainedRows > 0 && byId("empty-welcome")) {
+    byId("empty-welcome").hidden = true;
+  }
   updateLiveUnits();
   if (!previous) {
     populateControls(true);
@@ -3136,7 +3383,8 @@ function refreshLive(force = false) {
     worker = new Worker("/static/worker.js");
     worker.onmessage = handleWorkerMessage;
     worker.onerror = event => {
-      workerBusy = false; workerReady = false;
+      workerBusy = false;
+      workerReady = false;
       setStatus("error", "Worker crashed", event.message);
     };
   } else {
@@ -3144,8 +3392,6 @@ function refreshLive(force = false) {
     datasetSummary();
     for (const [key, control] of rangeControls) control.updateRange(header.filterHistograms[key]);
   }
-  // Cached products are scoped to one column snapshot. Keep the mounted view
-  // while its replacement is calculated and load other layers on demand.
   products = {};
   workerReady = false;
   liveRenderedRevision = liveWindow.revision;
@@ -3158,17 +3404,21 @@ function updateLiveUnits() {
   if (liveUnitsFixed) return;
   const units = liveWindow.scale;
   byId("unit-scale").value = units && units !== 100 ? 1 / units : 1;
-  byId("unit-name").value = units === 100 ? "cm" : units ? "m" : "world units";
+  byId("unit-name").value = units === 100 ? "cm" : (units ? "m" : "world units");
   applyDisplayUnits(false);
 }
 
 function setLiveStatus(status) {
   const title = livePaused ? "View paused" : status;
-  if (statusTitle.textContent !== title) setStatus("ready", title,
-    "Live samples · bounded observation window · open Live for receiver and rig status.");
+  if (statusTitle.textContent !== title) {
+    setStatus("ready", title, "Live samples · bounded observation window · open Live for receiver and rig status.");
+  }
 }
 
 function startLiveMode() {
+  document.body.classList.add("live-mode");
+  document.body.dataset.liveEmpty = "true";
+  if (byId("empty-welcome")) byId("empty-welcome").hidden = true;
   updateLiveUnits();
   byId("source-popover").hidden = true;
   byId("live-controls").hidden = false;
@@ -3180,11 +3430,16 @@ function startLiveMode() {
       liveWindow.ingest(data, frame, context);
       const identity = JSON.stringify([liveWindow.publisher, liveWindow.session, liveWindow.scale]);
       if (identity !== livePublisher) {
-        liveTargets = {}; livePublisher = identity;
+        liveTargets = {};
+        livePublisher = identity;
       }
       const treatment = context.experiment?.configFile || context.experiment?.design;
-      if (frame && treatment && Array.isArray(context.targets)
-          && (!frame.system?.phase || frame.system.phase === context.experiment?.phase)) {
+      if (
+        frame
+        && treatment
+        && Array.isArray(context.targets)
+        && (!frame.system?.phase || frame.system.phase === context.experiment?.phase)
+      ) {
         const targets = readRecipeTargets({[treatment]: context.targets})[treatment];
         if (JSON.stringify(targets) !== JSON.stringify(liveTargets[treatment])) {
           liveTargets = {...liveTargets, [treatment]: targets};
@@ -3193,7 +3448,9 @@ function startLiveMode() {
       }
       setLiveStatus(status);
     },
-    connectionLost() { setLiveStatus("Viewer connection lost · reconnecting"); },
+    connectionLost() {
+      setLiveStatus("Viewer connection lost · reconnecting");
+    },
     clear() {
       const sequence = liveWindow.sequence;
       liveWindow.clear();
@@ -3203,7 +3460,7 @@ function startLiveMode() {
     },
     pause(paused) {
       livePaused = paused;
-      setLiveStatus(byId("connection").textContent);
+      setLiveStatus(livePaused ? "View paused" : "Waiting for publisher");
       if (!paused) refreshLive(true);
     },
   });
@@ -3223,25 +3480,41 @@ function syncQuickPills() {
     }
   }
 }
+
 for (const group of document.querySelectorAll("[data-sync-select]")) {
   const select = byId(group.dataset.syncSelect);
   if (!select) continue;
   group.addEventListener("click", event => {
     const btn = event.target.closest("button[data-value]");
-    if (!btn || btn.dataset.value === select.value) return;
+    if (!btn || btn.disabled || btn.dataset.value === select.value) return;
     select.value = btn.dataset.value;
     select.dispatchEvent(new Event("change", {bubbles: true}));
     syncQuickPills();
   });
   select.addEventListener("change", syncQuickPills);
 }
+
 byId("hud-reset-view")?.addEventListener("click", () => resetViewButton.click());
 byId("rail-clean-button")?.addEventListener("click", () => byId("clean-button").click());
 syncQuickPills();
 
-if (liveMode) startLiveMode();
-else fetch("/native-config.json").then(response => response.json()).then(config => {
-  const source = urlSource || config.defaultSource || "";
-  sourceInput.value = source;
-  if (source) loadDataset(source);
-}).catch(() => { if (urlSource) loadDataset(urlSource); });
+if (liveMode) {
+  startLiveMode();
+} else {
+  fetch("/native-config.json")
+    .then(response => response.json())
+    .then(config => {
+      const source = urlSource || config.defaultSource || "";
+      sourceInput.value = source;
+      if (source) {
+        if (byId("empty-welcome")) byId("empty-welcome").hidden = true;
+        loadDataset(source);
+      }
+    })
+    .catch(() => {
+      if (urlSource) {
+        if (byId("empty-welcome")) byId("empty-welcome").hidden = true;
+        loadDataset(urlSource);
+      }
+    });
+}
