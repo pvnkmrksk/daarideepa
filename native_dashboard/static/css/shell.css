@@ -108,9 +108,12 @@
   }
 
   /* Hide duplicate rail-brand whenever desktop sidebar is open */
-  @media (min-width: 1101px) {
+  .app-shell:not(.controls-collapsed) .rail-brand {
+    display: none;
+  }
+  @media (max-width: 1100px) {
     .app-shell:not(.controls-collapsed) .rail-brand {
-      display: none;
+      display: flex;
     }
   }
 
@@ -228,6 +231,10 @@
     display: inline-flex;
     align-items: center;
     flex: 0 1 auto;
+    min-width: 0;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
     gap: 5px;
     min-height: 30px;
     padding: 4px 10px;
@@ -238,6 +245,13 @@
     font-size: 11px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+
+  .workspace-kpi .kpi-animals,
+  .workspace-kpi .kpi-pts {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
 
   .workspace-kpi:empty {
@@ -426,7 +440,10 @@
     }
   }
 
-  @container workspace (max-width: 1420px) {
+  @container workspace (max-width: 1680px) {
+    .workspace-kpi .kpi-pts {
+      display: none;
+    }
     .status-dock {
       max-width: 28px;
       width: 28px;
@@ -439,11 +456,29 @@
     .cmdk-trigger span {
       display: none;
     }
+    .sibling-label {
+      max-width: 88px;
+    }
   }
 
-  @container workspace (max-width: 1260px) {
+  @container workspace (max-width: 1520px) {
+    .workspace-kpi .kpi-animals {
+      display: none;
+    }
+    .workspace-kpi {
+      max-width: 165px;
+    }
+    #rail-clean-button {
+      display: none;
+    }
+  }
+
+  @container workspace (max-width: 1360px) {
+    .workspace-kpi {
+      display: none;
+    }
     .sibling-label {
-      max-width: 72px;
+      max-width: 68px;
     }
     .view-rail-track button {
       padding-inline: 7px;
@@ -454,15 +489,9 @@
       padding-inline: 7px;
       font-size: 11px;
     }
-    #rail-clean-button {
-      display: none;
-    }
   }
 
   @container workspace (max-width: 1160px) {
-    .workspace-kpi {
-      display: none;
-    }
     .rail-brand b {
       display: none;
     }
@@ -472,14 +501,14 @@
     .curtain-label {
       display: none;
     }
+    .sibling-label {
+      display: none;
+    }
   }
 
   @container workspace (max-width: 820px) {
     .rail-step {
       display: inline-grid;
-    }
-    .sibling-label {
-      display: none;
     }
   }
 
@@ -489,7 +518,7 @@
   }
 
   .clean-mode .sidebar {
-    display: none;
+    display: none !important;
   }
 
   .clean-mode .workspace {
@@ -547,7 +576,7 @@
   .clean-exit {
     display: none;
     position: fixed;
-    z-index: var(--z-Modal, 120);
+    z-index: var(--z-modal, 120);
     top: 5px;
     right: 10px;
     min-height: 27px;

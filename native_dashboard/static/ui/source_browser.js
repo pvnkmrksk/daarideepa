@@ -77,6 +77,9 @@ export function mountSourceBrowser({byId, uiStore, loadDataset, liveMode}) {
     }
     errorText.textContent = message;
     errorBanner.hidden = false;
+    if (popover && !popover.hidden && !popover.open) {
+      popover.open = true;
+    }
   }
 
   byId("source-error-dismiss")?.addEventListener("click", () => showSourceError(""));

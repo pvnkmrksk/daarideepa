@@ -703,6 +703,11 @@ function populateControls(restoreUrl = false) {
   const params = new URLSearchParams(location.search);
   const hasUrlUnitOverride = restoreUrl && (params.has("uscale") || params.has("uname"));
 
+  if (!restoreUrl) {
+    if (byId("coordinate-space")) byId("coordinate-space").value = "arena";
+    if (byId("color-by")?.value === "altitude") byId("color-by").value = "categorical";
+  }
+
   syncDatasetCapabilities({
     byId,
     datasetHeader,
@@ -1053,6 +1058,8 @@ function invalidateDerivedProducts() {
   ]) {
     delete products[key];
   }
+  if (polarRenderer) polarRenderer.statistics = null;
+  if (metricsRenderer) metricsRenderer.statistics = null;
   byId("download-choice-button").disabled = true;
   byId("roi-choice-summary").textContent = "Refreshing target counts for the active subset…";
   byId("statistics-content").innerHTML = '<div class="analysis-empty">Refreshing inferential statistics and summary tables…</div>';
@@ -1074,6 +1081,8 @@ function invalidateCurtainProducts() {
   ]) {
     delete products[key];
   }
+  if (polarRenderer) polarRenderer.statistics = null;
+  if (metricsRenderer) metricsRenderer.statistics = null;
   byId("download-choice-button").disabled = true;
   byId("roi-choice-summary").textContent = "Open Targets to calculate counts for the current curtain and filters.";
   byId("statistics-content").innerHTML = '<div class="analysis-empty">Open Statistics to calculate inference for the current curtain and filter intersection.</div>';
@@ -1110,8 +1119,14 @@ function scheduleDataUpdate(delay = 0) {
   refreshActiveFilterPills();
 }
 
+const requestScopes = new Map();
+
 function queueCompute(scope, extra = {}) {
   const requestId = ++latestRequest;
+  if (requestScopes.size > 64) {
+    requestScopes.delete(requestScopes.keys().next().value);
+  }
+  requestScopes.set(requestId, scope);
   pendingCompute = {type: "compute", requestId, state: collectState(), scope, ...extra};
   if (!extra.liveRefresh) persistState();
   if (!extra.quiet && !extra.liveRefresh) {
@@ -1128,12 +1143,18 @@ function queueCompute(scope, extra = {}) {
 let reportRequestId = null;
 let reportCapturing = false;
 let pngRequestId = null;
+let svgRequestId = null;
 
 function cancelPendingReport() {
   if (pngRequestId != null) {
     if (pendingCompute?.requestId === pngRequestId) pendingCompute = null;
     pngRequestId = null;
     byId("download-plot-button").disabled = false;
+  }
+  if (typeof svgRequestId !== "undefined" && svgRequestId != null) {
+    if (pendingCompute?.requestId === svgRequestId) pendingCompute = null;
+    svgRequestId = null;
+    if (byId("download-svg-button")) byId("download-svg-button").disabled = false;
   }
   if (reportRequestId == null) return;
   if (pendingCompute?.requestId === reportRequestId) pendingCompute = null;
@@ -1376,9 +1397,20 @@ function renderWindows(data) {
     <table><thead><tr><th>Window</th><th>X</th><th>Z</th></tr></thead><tbody>${data.windows.map(window => `<tr><td>${escapeHtml(window.name)}</td><td>${formatNumber(window.xmin, 1)} to ${formatNumber(window.xmax, 1)}</td><td>${formatNumber(window.zmin, 1)} to ${formatNumber(window.zmax, 1)}</td></tr>`).join("")}</tbody></table><p class="control-note">${escapeHtml(data.method)}</p></article></div>`;
 }
 
-function renderProducts(incoming, summary, quiet = false) {
+function renderProducts(incoming, summary, quiet = false, completedScope = null) {
   lastSummary = summary;
-  Object.assign(products, incoming);
+  const isPooledOverview = currentView === "compare" && byId("overview-grouping")?.value === "pooled";
+  const skipUnpooledPolar = Boolean(
+    isPooledOverview
+    && completedScope
+    && !["overview", "full", "overviewPreview"].includes(completedScope)
+  );
+  if (skipUnpooledPolar && incoming.polar) {
+    const {polar: _ignoredPolar, ...restIncoming} = incoming;
+    Object.assign(products, restIncoming);
+  } else {
+    Object.assign(products, incoming);
+  }
   if (liveMode) {
     document.body.dataset.liveEmpty = String(!(datasetHeader?.counts?.retainedRows > 0));
   }
@@ -1421,7 +1453,7 @@ function renderProducts(incoming, summary, quiet = false) {
     applyDirectionVisuals();
     if (sharedView) directionRenderer.setView(sharedView, false);
   }
-  if (incoming.polar && polarRenderer) {
+  if (incoming.polar && polarRenderer && !skipUnpooledPolar) {
     incoming.polar.columns = numberValue("panel-columns");
     if (currentView === "polar" || currentView === "compare") polarRenderer.setData(incoming.polar);
     else polarRenderer.data = incoming.polar;
@@ -1441,8 +1473,16 @@ function renderProducts(incoming, summary, quiet = false) {
   }
   if (incoming.statistics) {
     renderStatistics(incoming.statistics);
-    if (currentView === "polar" || currentView === "compare") polarRenderer?.setStatistics?.(incoming.statistics);
-    else if (polarRenderer) polarRenderer.statistics = incoming.statistics;
+    const polarPanelMismatch = isPooledOverview
+      && polarRenderer?.data
+      && incoming.statistics.panels?.length !== polarRenderer.data.panelCount;
+    if (polarPanelMismatch) {
+      if (polarRenderer) polarRenderer.statistics = null;
+    } else if (currentView === "polar" || currentView === "compare") {
+      polarRenderer?.setStatistics?.(incoming.statistics);
+    } else if (polarRenderer) {
+      polarRenderer.statistics = incoming.statistics;
+    }
     if (currentView === "metrics") metricsRenderer?.setStatistics?.(incoming.statistics);
     else if (metricsRenderer) metricsRenderer.statistics = incoming.statistics;
   }
@@ -1509,9 +1549,11 @@ function handleWorkerMessage(event) {
   }
   if (message.type === "result") {
     workerBusy = false;
+    const completedScope = requestScopes.get(message.requestId) || null;
+    requestScopes.delete(message.requestId);
     if (message.requestId === latestRequest) {
       displayedRequest = message.requestId;
-      renderProducts(message.products, message.summary, message.quiet);
+      renderProducts(message.products, message.summary, message.quiet, completedScope);
       if (!message.quiet && !liveMode) {
         setStatus(
           "ready",
@@ -1527,6 +1569,11 @@ function handleWorkerMessage(event) {
         pngRequestId = null;
         byId("download-plot-button").disabled = false;
         void downloadActivePlot();
+      }
+      if (message.requestId === svgRequestId) {
+        svgRequestId = null;
+        if (byId("download-svg-button")) byId("download-svg-button").disabled = false;
+        downloadActiveSvg();
       }
     }
     flushCompute();
@@ -1748,6 +1795,7 @@ function applyDisplayUnits(redraw = true) {
   if (redraw) {
     for (const renderer of spatialRenderers) if (renderer?.data) renderer.draw();
     if (metricsRenderer?.data) metricsRenderer.draw(false);
+    inspectorTable?.refreshUnits();
   }
 }
 
@@ -1827,6 +1875,7 @@ function setDashboardView(view, save = true) {
   ]);
   const previousView = currentView;
   currentView = allowed.has(view) ? view : "trajectory";
+  inspectorTable?.syncViewMode(currentView);
   polarRenderer?.setRadialZoomEnabled?.(currentView === "polar" || currentView === "compare");
   const spatial = new Set(["trajectory", "occupancy", "direction", "polar", "transitions", "compare"]);
   if (spatial.has(currentView)) currentLens = currentView;
@@ -2009,6 +2058,37 @@ async function downloadActivePlot() {
 
 function downloadActiveSvg() {
   if (!workerReady || loadingDataset || reportCapturing) return;
+  if (currentView === "compare") {
+    const needed = ["trajectory", "heatmap", "direction", "polar"];
+    if (needed.some(k => !products[k])) {
+      clearTimeout(computeTimer);
+      scheduledScope = null;
+      if (byId("download-svg-button")) byId("download-svg-button").disabled = true;
+      setStatus("working", "Preparing 2×2 overview for SVG", "Calculating all four spatial layers before compositing the vector SVG.");
+      svgRequestId = queueCompute("overview", {quiet: true});
+      return;
+    }
+  } else {
+    const productKey = {
+      trajectory: "trajectory",
+      occupancy: "heatmap",
+      direction: "direction",
+      transitions: "transition",
+      polar: "polar",
+      heading: "heading",
+      roi: "roi",
+      metrics: "metrics",
+      diagnostics: "diagnostics",
+    }[currentView];
+    if (productKey && !products[productKey]) {
+      clearTimeout(computeTimer);
+      scheduledScope = null;
+      if (byId("download-svg-button")) byId("download-svg-button").disabled = true;
+      setStatus("working", "Preparing current plot for SVG", "Calculating the active view before exporting SVG.");
+      svgRequestId = queueCompute(scopeForCurrentView(), {quiet: true});
+      return;
+    }
+  }
   exportActiveFigureSvg({
     currentView,
     products,
@@ -2032,7 +2112,7 @@ function downloadActiveSvg() {
 }
 
 function remapCategoryCodes(previous) {
-  const code = (key, index) => datasetHeader.categories[key]?.indexOf(previous[key]?.[index]) ?? -1;
+  const code = (key, index) => datasetHeader.categories?.[key]?.indexOf(previous?.[key]?.[index]) ?? -1;
   mirrorRules = mirrorRules.map(rule => {
     const key = rule.groupBy || "config";
     return {...rule, reference: code(key, rule.reference), reflected: code(key, rule.reflected)};
@@ -2040,14 +2120,33 @@ function remapCategoryCodes(previous) {
   panelOrders = Object.fromEntries(
     Object.entries(panelOrders)
       .filter(([, values]) => Array.isArray(values))
-      .map(([key, values]) => [
-        key,
-        JSON.stringify(previous[key]) === JSON.stringify(datasetHeader.categories[key])
-          && !key.startsWith("mirror:")
-          && key !== "mirrorConfig"
-          ? values
-          : values.map(index => code(key, index)).filter(index => index >= 0),
-      ]),
+      .map(([key, values]) => {
+        if (key === "mirrorConfig") {
+          const prevMirror = previous?.mirrorConfig;
+          const nextMirror = datasetHeader.categories?.mirrorConfig;
+          if (Array.isArray(prevMirror) && Array.isArray(nextMirror)) {
+            return [
+              key,
+              JSON.stringify(prevMirror) === JSON.stringify(nextMirror)
+                ? values
+                : values.map(index => nextMirror.indexOf(prevMirror[index])).filter(index => index >= 0),
+            ];
+          }
+          return [key, values.filter(index => Number.isInteger(index) && index >= 0)];
+        }
+        if (key.startsWith("mirror:")) {
+          const baseKey = key.slice("mirror:".length);
+          const sameBase = JSON.stringify(previous?.[baseKey]) === JSON.stringify(datasetHeader.categories?.[baseKey]);
+          return [key, sameBase ? values : []];
+        }
+        return [
+          key,
+          JSON.stringify(previous?.[key]) === JSON.stringify(datasetHeader.categories?.[key])
+            ? values
+            : values.map(index => code(key, index)).filter(index => index >= 0),
+        ];
+      })
+      .filter(([, values]) => values.length > 0),
   );
 }
 
@@ -2205,8 +2304,20 @@ function applyRecipeControls(recipe) {
       }
     }
   }
-  uiStore.soloSegment = Number.isInteger(state.soloSegment) ? state.soloSegment : null;
-  uiStore.excludedSegments = new Set(Array.isArray(state.excludedSegments) ? state.excludedSegments.map(Number) : []);
+  const segIds = datasetHeader?.segmentIds || [];
+  const resolveSegId = segId => (typeof segId === "string" && segId ? segIds.indexOf(segId) : -1);
+  if (state.soloSegmentId) {
+    const mappedSolo = resolveSegId(state.soloSegmentId);
+    uiStore.soloSegment = mappedSolo >= 0 ? mappedSolo : (Number.isInteger(state.soloSegment) ? state.soloSegment : null);
+  } else {
+    uiStore.soloSegment = Number.isInteger(state.soloSegment) ? state.soloSegment : null;
+  }
+  if (Array.isArray(state.excludedSegmentIds) && state.excludedSegmentIds.length) {
+    const mappedExcl = state.excludedSegmentIds.map(resolveSegId).filter(idx => idx >= 0);
+    uiStore.excludedSegments = new Set(mappedExcl.length ? mappedExcl : (Array.isArray(state.excludedSegments) ? state.excludedSegments.map(Number) : []));
+  } else {
+    uiStore.excludedSegments = new Set(Array.isArray(state.excludedSegments) ? state.excludedSegments.map(Number) : []);
+  }
   sampleSeed = Number(state.sampleSeed) || 0;
   if (liveMode && (recipe.visuals?.["unit-scale"] != null || recipe.visuals?.["unit-name"] != null)) liveUnitsFixed = true;
   for (const [id, value] of Object.entries(recipe.visuals || {})) {
@@ -2514,6 +2625,7 @@ function scheduleLocalRingObserver(final = false, source = null) {
     invalidateCurtainProducts();
     const scope = curtainPreviewScope();
     if (scope) scheduleCompute(scope, currentView === "compare" ? 200 : 100);
+    armDeferredAnalysis();
     refreshActiveFilterPills();
     return;
   }
@@ -2570,6 +2682,10 @@ inspectorTable = mountInspectorAndSummaryTable({
   scheduleDataUpdate,
   renderActiveFilterBar: refreshActiveFilterPills,
   getVisibleSegmentSet: () => playback.getVisibleSegmentSet(),
+  getDisplayUnits: () => SpatialModule.displayUnits || {
+    perData: numberValue("unit-scale", 1),
+    name: byId("unit-name")?.value || "cm",
+  },
   requestWorkerInspectSegment: seg => {
     if (!workerReady || !worker || !Number.isInteger(seg) || seg < 0) return;
     worker.postMessage({type: "inspectSegment", requestId: ++latestInspectRequest, seg});

@@ -66,15 +66,14 @@ export function syncDatasetCapabilities(ctx) {
   }
 
   // 2. Coordinate spaces (Arena X/Z vs unwrapped Sensor vs Altitude Z/Y)
-  const hasSensor = Boolean(
-    datasetHeader.telemetry?.hasSensorPos
-    || datasetHeader.arrays?.sensPosX
-    || datasetHeader.arrays?.sensPosZ
-  );
-  const hasAltitude = Boolean(
-    datasetHeader.telemetry?.hasAltitudeY
-    || datasetHeader.arrays?.y
-  );
+  const hasSensor = datasetHeader.telemetry && "hasSensorPos" in datasetHeader.telemetry
+    ? Boolean(datasetHeader.telemetry.hasSensorPos)
+    : Boolean(datasetHeader.arrays?.sensPosX || datasetHeader.arrays?.sensPosY || datasetHeader.arrays?.sensPosZ);
+  const yRange = datasetHeader.ranges?.y;
+  const hasNonFlatY = Array.isArray(yRange) ? Math.abs(Number(yRange[1]) - Number(yRange[0])) > 1e-4 : true;
+  const hasAltitude = (datasetHeader.telemetry && "hasAltitudeY" in datasetHeader.telemetry
+    ? Boolean(datasetHeader.telemetry.hasAltitudeY)
+    : Boolean(datasetHeader.arrays?.y)) && hasNonFlatY;
   for (const node of document.querySelectorAll('[data-requires="sensor"]')) {
     node.hidden = !hasSensor;
     node.disabled = !hasSensor;
@@ -187,8 +186,8 @@ export function renderDatasetSummary({datasetHeader, visible = null, liveMode, b
     const compactRows = rows >= 1e6 ? `${(rows / 1e6).toFixed(1)}M` : (rows >= 1e3 ? `${(rows / 1e3).toFixed(1)}k` : String(rows));
     kpi.classList.toggle("is-filtered", filtered);
     kpi.innerHTML = filtered
-      ? `<b>${formatCount(segments)}</b><span>/ ${formatCount(counts.segments)} trials (${pct}%)</span><i>·</i><b>${formatCount(animals)}</b><span>animals</span><i>·</i><span>${compactRows} pts</span>`
-      : `<b>${formatCount(segments)}</b><span>trials</span><i>·</i><b>${formatCount(animals)}</b><span>animals</span><i>·</i><span>${compactRows} pts</span>`;
+      ? `<b>${formatCount(segments)}</b><span>/ ${formatCount(counts.segments)} trials (${pct}%)</span><span class="kpi-animals"><i>·</i><b>${formatCount(animals)}</b><span>animals</span></span><span class="kpi-pts"><i>·</i><span>${compactRows} pts</span></span>`
+      : `<b>${formatCount(segments)}</b><span>trials</span><span class="kpi-animals"><i>·</i><b>${formatCount(animals)}</b><span>animals</span></span><span class="kpi-pts"><i>·</i><span>${compactRows} pts</span></span>`;
     kpi.title = `${formatCount(segments)} of ${formatCount(counts.segments)} trials (${pct}%) · ${formatCount(animals)} of ${formatCount(counts.animals)} animals · ${formatCount(rows)} of ${formatCount(counts.retainedRows)} retained rows`;
   }
 }

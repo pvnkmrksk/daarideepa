@@ -378,6 +378,27 @@
     border-color: var(--teal);
   }
 
+  .pinned-inspector-head > div {
+    cursor: pointer;
+    min-width: 0;
+  }
+
+  .pinned-inspector.is-minimized {
+    width: min(320px, calc(100vw - 32px));
+    padding: 8px 12px;
+  }
+
+  .pinned-inspector.is-minimized .pinned-inspector-head {
+    margin-bottom: 0;
+    align-items: center;
+  }
+
+  .pinned-inspector.is-minimized .pinned-inspector-head small,
+  .pinned-inspector.is-minimized .pinned-inspector-metrics,
+  .pinned-inspector.is-minimized .pinned-inspector-actions {
+    display: none;
+  }
+
   /* Spatial Canvas Tooltips & Ring Trash Target */
   .plot-tooltip {
     position: absolute;

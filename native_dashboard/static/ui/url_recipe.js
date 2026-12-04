@@ -92,7 +92,16 @@ export function collectAnalysisState(ctx) {
     excludeEmptyRigs: hasEmptyRigSegments ? Boolean(byId("exclude-empty-rigs")?.checked ?? true) : false,
     minSteeringVar: Math.max(0, numberValue("min-steering-var", 0)),
     excludedSegments: uiStore?.excludedSegments?.size ? [...uiStore.excludedSegments].sort((a, b) => a - b) : [],
+    excludedSegmentIds: uiStore?.excludedSegments?.size
+      ? [...uiStore.excludedSegments]
+        .sort((a, b) => a - b)
+        .map(seg => datasetHeader?.segmentIds?.[seg] || uiStore?.segmentCatalog?.[seg]?.segId)
+        .filter(Boolean)
+      : [],
     soloSegment: uiStore?.soloSegment != null ? Number(uiStore.soloSegment) : null,
+    soloSegmentId: uiStore?.soloSegment != null
+      ? (datasetHeader?.segmentIds?.[uiStore.soloSegment] || uiStore?.segmentCatalog?.[uiStore.soloSegment]?.segId || null)
+      : null,
     jumpThreshold: numberValue("jump-threshold"),
     jumpBufferMs: numberValue("jump-buffer", 100),
     minDisplacement: numberValue("min-displacement"),
@@ -311,6 +320,8 @@ export function buildViewRecipe(ctx, formatNumber) {
       pairingAxis: mirrorGroupKey(),
       configs: datasetHeader?.configPresentation || {},
       targetsByTreatment: datasetHeader?.rois || {},
+      targetsByFolderTreatment: datasetHeader?.roisByFolderConfig || {},
+      roiConflicts: datasetHeader?.roiConflicts || [],
     },
     visuals: Object.fromEntries(RECIPE_VISUAL_IDS.map(id => [id, byId(id)?.value])),
   };

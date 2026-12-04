@@ -296,18 +296,118 @@ function wrapPngInVectorChromeSvg(dataUrl, title, width = 1600, height = 900) {
 }
 
 /**
- * Export crisp vector SVG of the active figure, delegating to Track C's
- * `exportSpatialSvg` / `exportChartSvg` when present and falling back cleanly.
+ * Compose four spatial Overview (`compare`) SVG strings (`Paths`, `Occupancy`,
+ * `Flow`, `Polar`) into a single vector 2×2 `<svg>` sheet with collision-free
+ * per-quadrant `id` / `url(#...)` prefixes.
+ */
+export function composeOverview2x2Svg(quadrants) {
+  const valid = (quadrants || []).filter(([, svg]) => typeof svg === "string" && svg.includes("<svg"));
+  if (!valid.length) return null;
+  const cellW = 860;
+  const cellH = 520;
+  const headerH = 30;
+  const pad = 20;
+  const totalW = cellW * 2 + pad * 3;
+  const totalH = (cellH + headerH) * 2 + pad * 3;
+  const parts = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}" font-family="system-ui, -apple-system, sans-serif">`,
+    `<rect width="${totalW}" height="${totalH}" fill="#f8faf9"/>`,
+  ];
+
+  quadrants.forEach(([label, rawSvg], idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const x = pad + col * (cellW + pad);
+    const y = pad + row * (cellH + headerH + pad);
+    parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH + headerH}" rx="6" fill="#ffffff" stroke="#d5dfd9" stroke-width="1.2"/>`);
+    parts.push(`<text x="${x + 12}" y="${y + 20}" font-size="13" font-weight="700" fill="#12201d">${escapeHtml(label)}</text>`);
+    if (!rawSvg || !rawSvg.includes("<svg")) return;
+    const openMatch = rawSvg.match(/<svg\b([^>]*)>/i);
+    const closeIdx = rawSvg.lastIndexOf("</svg>");
+    if (!openMatch || closeIdx < 0) return;
+    const attrs = openMatch[1] || "";
+    const vbMatch = attrs.match(/\bviewBox=["']([^"']+)["']/i);
+    const wMatch = attrs.match(/\bwidth=["']([0-9.]+)/i);
+    const hMatch = attrs.match(/\bheight=["']([0-9.]+)/i);
+    const vb = vbMatch ? vbMatch[1] : `0 0 ${wMatch ? wMatch[1] : cellW} ${hMatch ? hMatch[1] : cellH}`;
+    let inner = rawSvg.slice(openMatch.index + openMatch[0].length, closeIdx);
+    const prefix = `q${idx}-`;
+    inner = inner
+      .replace(/\bid=(["'])([^"']+)\1/g, (_, q, id) => `id=${q}${prefix}${id}${q}`)
+      .replace(/url\((["']?)#([^)"']+)\1\)/g, (_, q, id) => `url(${q}#${prefix}${id}${q})`)
+      .replace(/\b(xlink:href|href)=(["'])#([^"']+)\2/g, (_, attr, q, id) => `${attr}=${q}#${prefix}${id}${q}`);
+    parts.push(`<svg x="${x + 4}" y="${y + headerH}" width="${cellW - 8}" height="${cellH - 4}" viewBox="${escapeHtml(vb)}" preserveAspectRatio="xMidYMid meet">${inner}</svg>`);
+  });
+
+  parts.push(`</svg>`);
+  return parts.join("");
+}
+
+function singleSpatialSvg(view, renderer, product, ctx) {
+  const {SpatialModule, byId, numberValue, formatNumber, effectiveDevicePixelRatio} = ctx;
+  if (!product) return null;
+  const grid = talkGrid(product, numberValue, effectiveDevicePixelRatio);
+  if (typeof SpatialModule?.exportSpatialSvg === "function") {
+    return SpatialModule.exportSpatialSvg(renderer, {
+      columns: grid.columns,
+      panelWidth: Math.round(numberValue("fig-panel-width", 1600) / 2),
+      panelHeight: Math.round(numberValue("fig-panel-height", 900) / 2),
+    });
+  }
+  if (typeof renderer?.exportSvg === "function") return renderer.exportSvg(product);
+  if (view === "trajectory") return fallbackTrajectorySvg(renderer, product, byId, formatNumber);
+  const png = snapshotSpatialRenderer(renderer, product, numberValue, effectiveDevicePixelRatio);
+  return wrapPngInVectorChromeSvg(png, view, Math.round(grid.width), Math.round(grid.height));
+}
+
+function singleChartSvg(renderer, h, prod, cells, ctx) {
+  const {ChartsModule, numberValue, effectiveDevicePixelRatio} = ctx;
+  if (!renderer?.data) return null;
+  const chartGrid = cells
+    ? talkGrid({panelCount: cells}, numberValue, effectiveDevicePixelRatio)
+    : (prod ? talkGrid(prod, numberValue, effectiveDevicePixelRatio) : {width: 2400, height: h * 2, columns: null});
+  if (typeof ChartsModule?.exportChartSvg === "function") {
+    return ChartsModule.exportChartSvg(renderer, {
+      width: Math.round(chartGrid.width / 2),
+      height: Math.round(chartGrid.height / 2),
+      columns: prod ? chartGrid.columns : null,
+    });
+  }
+  return fallbackChartSvg(renderer, numberValue, effectiveDevicePixelRatio, h, prod, cells);
+}
+
+/**
+ * Export crisp vector SVG of the active figure, including a 4-quadrant `2×2`
+ * composite `<svg>` when `currentView === "compare"`.
  */
 export function exportActiveFigureSvg(ctx) {
   const {
-    currentView, products, SpatialModule, ChartsModule,
+    currentView, products,
     trajectoryRenderer, heatmapRenderer, directionRenderer, transitionRenderer,
     polarRenderer, headingRenderer, roiRenderer, metricsRenderer, velocityHistogram,
-    byId, numberValue, formatNumber, effectiveDevicePixelRatio, setStatus,
+    setStatus,
   } = ctx;
 
-  const view = currentView === "compare" ? "trajectory" : currentView;
+  if (currentView === "compare") {
+    const svgText = composeOverview2x2Svg([
+      ["Paths · Trajectory field", singleSpatialSvg("trajectory", trajectoryRenderer, products.trajectory, ctx)],
+      ["Occupancy · Spatial density", singleSpatialSvg("occupancy", heatmapRenderer, products.heatmap, ctx)],
+      ["Flow · Local direction field", singleSpatialSvg("direction", directionRenderer, products.direction, ctx)],
+      ["Polar · Trial resultants", singleChartSvg(polarRenderer, 700, products.polar, null, ctx)],
+    ]);
+    if (!svgText) {
+      setStatus("error", "SVG export failed", "Open a rendered overview before exporting SVG.");
+      return;
+    }
+    downloadBlob(
+      new Blob([svgText], {type: "image/svg+xml;charset=utf-8"}),
+      `daarideepa-overview-2x2-${new Date().toISOString().slice(0, 10)}.svg`,
+    );
+    setStatus("ready", "2×2 Overview SVG exported", "All four linked spatial views were composited as vector SVG.");
+    return;
+  }
+
+  const view = currentView;
   let svgText = null;
 
   if (["trajectory", "occupancy", "direction", "transitions"].includes(view)) {
@@ -322,21 +422,7 @@ export function exportActiveFigureSvg(ctx) {
       setStatus("error", "SVG export unavailable", "Open a rendered plot first.");
       return;
     }
-    const grid = talkGrid(product, numberValue, effectiveDevicePixelRatio);
-    if (typeof SpatialModule?.exportSpatialSvg === "function") {
-      svgText = SpatialModule.exportSpatialSvg(renderer, {
-        columns: grid.columns,
-        panelWidth: Math.round(numberValue("fig-panel-width", 1600) / 2),
-        panelHeight: Math.round(numberValue("fig-panel-height", 900) / 2),
-      });
-    } else if (typeof renderer?.exportSvg === "function") {
-      svgText = renderer.exportSvg(product);
-    } else if (view === "trajectory") {
-      svgText = fallbackTrajectorySvg(renderer, product, byId, formatNumber);
-    } else {
-      const png = snapshotSpatialRenderer(renderer, product, numberValue, effectiveDevicePixelRatio);
-      svgText = wrapPngInVectorChromeSvg(png, view, Math.round(grid.width), Math.round(grid.height));
-    }
+    svgText = singleSpatialSvg(view, renderer, product, ctx);
   } else {
     const chartMap = {
       polar: [polarRenderer, 700, products.polar, null],
@@ -351,18 +437,7 @@ export function exportActiveFigureSvg(ctx) {
       return;
     }
     const [renderer, h, prod, cells] = entry;
-    const chartGrid = cells
-      ? talkGrid({panelCount: cells}, numberValue, effectiveDevicePixelRatio)
-      : (prod ? talkGrid(prod, numberValue, effectiveDevicePixelRatio) : {width: 2400, height: h * 2, columns: null});
-    if (typeof ChartsModule?.exportChartSvg === "function") {
-      svgText = ChartsModule.exportChartSvg(renderer, {
-        width: Math.round(chartGrid.width / 2),
-        height: Math.round(chartGrid.height / 2),
-        columns: prod ? chartGrid.columns : null,
-      });
-    } else {
-      svgText = fallbackChartSvg(renderer, numberValue, effectiveDevicePixelRatio, h, prod, cells);
-    }
+    svgText = singleChartSvg(renderer, h, prod, cells, ctx);
   }
 
   if (!svgText) {

@@ -5,6 +5,10 @@ import {
   escapeHtml, formatCount, formatResultantR,
 } from "/static/ui/store.js";
 
+const SPATIAL_EXPLORE_VIEWS = new Set([
+  "trajectory", "occupancy", "direction", "polar", "transitions", "compare",
+]);
+
 /**
  * Build an O(1) segmentId -> seg index lookup map for v1 inspect-result compatibility.
  */
@@ -14,6 +18,18 @@ export function buildSegmentIdLookup(segmentCatalog = []) {
     if (item?.segId) map.set(item.segId, item.seg);
   }
   return map;
+}
+
+/**
+ * Normalize Animal-mode summary row fields across worker `animalTable` (`panelName`,
+ * `meanDuration`, `r`) and main-thread fallback (`config`, `duration`, `orientationR`).
+ */
+export function resolveAnimalRowMetrics(row = {}) {
+  return {
+    treatments: row.panelName || row.config || "—",
+    meanDuration: Number.isFinite(Number(row.meanDuration)) ? Number(row.meanDuration) : Number(row.duration),
+    meanR: Number.isFinite(Number(row.r)) ? Number(row.r) : Number(row.orientationR),
+  };
 }
 
 /**
@@ -80,6 +96,7 @@ export function mountInspectorAndSummaryTable(ctx) {
     byId, uiStore, formatNumber, trajectoryRenderer, setDashboardView,
     playSingleSegment, soloAnimalByIndex, scheduleDataUpdate,
     renderActiveFilterBar, requestWorkerInspectSegment, getVisibleSegmentSet,
+    getDisplayUnits,
   } = ctx;
 
   let segmentIdLookup = new Map();
@@ -99,6 +116,14 @@ export function mountInspectorAndSummaryTable(ctx) {
   const jumpPathsBtn = byId("pinned-jump-paths");
   const excludeTrialBtn = byId("pinned-exclude-trial");
   const segBanner = byId("segment-inspector");
+
+  function unitSpec() {
+    const raw = getDisplayUnits?.() || {};
+    const perData = Number(raw.perData) > 0 ? Number(raw.perData) : (Number(byId("unit-scale")?.value) > 0 ? Number(byId("unit-scale").value) : 1);
+    const name = raw.name || byId("unit-name")?.value || "cm";
+    const speedName = name === "world units" ? "u/s" : `${name}/s`;
+    return {perData, name, speedName};
+  }
 
   function refreshCatalogLookup() {
     segmentIdLookup = buildSegmentIdLookup(uiStore.segmentCatalog);
@@ -133,7 +158,7 @@ export function mountInspectorAndSummaryTable(ctx) {
     }
   }
 
-  function showPinnedTrial(rawMatchOrDetail, explicitSeg = null) {
+  function showPinnedTrial(rawMatchOrDetail, explicitSeg = null, {preserveMinimized = false} = {}) {
     let segIdx = explicitSeg;
     if (!Number.isInteger(segIdx) && rawMatchOrDetail) {
       if (Number.isInteger(rawMatchOrDetail.seg)) segIdx = rawMatchOrDetail.seg;
@@ -151,15 +176,22 @@ export function mountInspectorAndSummaryTable(ctx) {
 
     uiStore.pinnedSegment = detail.seg;
     uiStore.pinnedDetail = detail;
+    const {perData, name: uName, speedName} = unitSpec();
+    const scaledDist = Number(detail.distance) * perData;
+    const scaledDisp = Number(detail.displacement) * perData;
+    const scaledMedSpd = Number(detail.medianSpeed) * perData;
+    const scaledPeakSpd = Number(detail.peakSpeed) * perData;
 
     if (segBanner) {
-      segBanner.textContent = `${detail.animal} · rep ${detail.replicate} (T${detail.trial}/S${detail.step}) · ${detail.config} · path ${formatNumber(detail.distance, 1)}, disp ${formatNumber(detail.displacement, 1)}, R ${formatResultantR(detail.orientationR, 2)}`;
+      segBanner.textContent = `${detail.animal} · rep ${detail.replicate} (T${detail.trial}/S${detail.step}) · ${detail.config} · path ${formatNumber(scaledDist, 1)} ${uName}, disp ${formatNumber(scaledDisp, 1)} ${uName}, R ${formatResultantR(detail.orientationR, 2)}`;
     }
 
     if (!card) return;
     card.hidden = false;
+    if (!preserveMinimized) card.classList.remove("is-minimized");
     const metaTags = [detail.sex, detail.stepName, detail.comment, detail.experimenter].filter(Boolean);
     titleEl.textContent = `${detail.animal} · ${detail.config}`;
+    titleEl.title = "Click header to collapse or expand trial card";
     subEl.textContent = [
       `Rep ${detail.replicate} · Trial ${detail.trial} / Step ${detail.step}`,
       detail.scene ? `Scene ${detail.scene}` : "",
@@ -169,8 +201,8 @@ export function mountInspectorAndSummaryTable(ctx) {
 
     const cells = [
       ["Duration", Number.isFinite(detail.duration) ? `${formatNumber(detail.duration, 1)} s` : "—"],
-      ["Path / Disp", `${formatNumber(detail.distance, 1)} / ${formatNumber(detail.displacement, 1)}`],
-      ["Med / Peak spd", `${formatNumber(detail.medianSpeed, 1)} / ${formatNumber(detail.peakSpeed, 1)}`],
+      [`Path / Disp (${uName})`, `${formatNumber(scaledDist, 1)} / ${formatNumber(scaledDisp, 1)}`],
+      [`Med / Peak (${speedName})`, `${formatNumber(scaledMedSpd, 1)} / ${formatNumber(scaledPeakSpd, 1)}`],
       ["Body / Move R", `${formatResultantR(detail.orientationR, 2)} / ${formatResultantR(detail.movementR, 2)}`],
       ["Tortuosity", formatNumber(detail.tortuosity, 2)],
       [
@@ -182,7 +214,10 @@ export function mountInspectorAndSummaryTable(ctx) {
     ];
     if (Number.isFinite(detail.altitudeMin) && Number.isFinite(detail.altitudeMax)
         && (Math.abs(detail.altitudeMin) > 1e-3 || Math.abs(detail.altitudeMax) > 1e-3)) {
-      cells.push(["Altitude Y", `${formatNumber(detail.altitudeMin, 1)}…${formatNumber(detail.altitudeMax, 1)}`]);
+      cells.push([
+        `Altitude Y (${uName})`,
+        `${formatNumber(detail.altitudeMin * perData, 1)}…${formatNumber(detail.altitudeMax * perData, 1)}`,
+      ]);
     }
     if (Number.isFinite(detail.steeringVar)) {
       cells.push(["Steer var", formatNumber(detail.steeringVar, 3)]);
@@ -192,8 +227,16 @@ export function mountInspectorAndSummaryTable(ctx) {
     highlightSegmentOnPaths(detail.seg);
   }
 
+  function syncViewMode(activeView) {
+    if (!card || card.hidden) return;
+    card.classList.toggle("is-minimized", !SPATIAL_EXPLORE_VIEWS.has(activeView));
+  }
+
   function closePinnedTrial() {
-    if (card) card.hidden = true;
+    if (card) {
+      card.hidden = true;
+      card.classList.remove("is-minimized");
+    }
     uiStore.pinnedSegment = null;
     uiStore.pinnedDetail = null;
     highlightSegmentOnPaths(null);
@@ -237,6 +280,9 @@ export function mountInspectorAndSummaryTable(ctx) {
     scheduleDataUpdate(20);
   }
 
+  card?.querySelector(".pinned-inspector-head > div")?.addEventListener("click", () => {
+    card.classList.toggle("is-minimized");
+  });
   byId("pinned-inspector-close")?.addEventListener("click", closePinnedTrial);
   soloTrialBtn?.addEventListener("click", () => {
     if (uiStore.pinnedDetail) toggleSoloSegment(uiStore.pinnedDetail.seg);
@@ -260,7 +306,7 @@ export function mountInspectorAndSummaryTable(ctx) {
     if (uiStore.pinnedDetail) toggleExcludeSegment(uiStore.pinnedDetail.seg);
   });
 
-  // Listen to Track C custom DOM event `daarideepa:select-segment` from Metrics / Polar charts
+  // Listen to Track C custom DOM event `daarideepa:select-segment` from Metrics / Polar / Targets charts
   document.addEventListener("daarideepa:select-segment", event => {
     const detail = event.detail || {};
     const seg = Number.isInteger(detail.seg) ? detail.seg : (Number.isInteger(detail.segment) ? detail.segment : null);
@@ -294,6 +340,7 @@ export function mountInspectorAndSummaryTable(ctx) {
     const workerAnimals = lastStatistics?.animalTable;
     if (Array.isArray(workerAnimals) && workerAnimals.length) return workerAnimals;
     const byAnimal = new Map();
+    const degToRad = Math.PI / 180;
     for (const row of trialRows) {
       let entry = byAnimal.get(row.animal);
       if (!entry) {
@@ -308,6 +355,7 @@ export function mountInspectorAndSummaryTable(ctx) {
           sumDisplacement: 0, nDisp: 0,
           sumSpeed: 0, nSpd: 0,
           sumTort: 0, nTort: 0,
+          sinSum: 0, cosSum: 0, vecWeight: 0,
           sumOriR: 0, nOriR: 0,
         };
         byAnimal.set(row.animal, entry);
@@ -320,36 +368,53 @@ export function mountInspectorAndSummaryTable(ctx) {
       if (Number.isFinite(row.displacement)) { entry.sumDisplacement += row.displacement; entry.nDisp += 1; }
       if (Number.isFinite(row.medianSpeed)) { entry.sumSpeed += row.medianSpeed; entry.nSpd += 1; }
       if (Number.isFinite(row.tortuosity)) { entry.sumTort += row.tortuosity; entry.nTort += 1; }
+      if (Number.isFinite(row.angle) && Number.isFinite(row.orientationR)) {
+        const w = Number.isFinite(row.duration) && row.duration > 0 ? row.duration : 1;
+        entry.sinSum += Math.sin(row.angle * degToRad) * row.orientationR * w;
+        entry.cosSum += Math.cos(row.angle * degToRad) * row.orientationR * w;
+        entry.vecWeight += w;
+      }
       if (Number.isFinite(row.orientationR)) { entry.sumOriR += row.orientationR; entry.nOriR += 1; }
     }
-    return [...byAnimal.values()].map(e => ({
-      animal: e.animal,
-      animalCode: e.animalCode,
-      config: [...e.configs].join(", "),
-      sex: e.sex,
-      trials: e.trials,
-      duration: e.nDur ? e.sumDuration / e.nDur : NaN,
-      distance: e.nDist ? e.sumDistance / e.nDist : NaN,
-      displacement: e.nDisp ? e.sumDisplacement / e.nDisp : NaN,
-      medianSpeed: e.nSpd ? e.sumSpeed / e.nSpd : NaN,
-      tortuosity: e.nTort ? e.sumTort / e.nTort : NaN,
-      orientationR: e.nOriR ? e.sumOriR / e.nOriR : NaN,
-    }));
+    return [...byAnimal.values()].map(e => {
+      const vecR = e.vecWeight > 0
+        ? Math.min(1, Math.hypot(e.sinSum, e.cosSum) / e.vecWeight)
+        : (e.nOriR ? e.sumOriR / e.nOriR : NaN);
+      const label = [...e.configs].join(", ");
+      const meanDur = e.nDur ? e.sumDuration / e.nDur : NaN;
+      return {
+        animal: e.animal,
+        animalCode: e.animalCode,
+        panelName: label,
+        config: label,
+        sex: e.sex,
+        trials: e.trials,
+        duration: e.sumDuration,
+        meanDuration: meanDur,
+        distance: e.nDist ? e.sumDistance / e.nDist : NaN,
+        displacement: e.nDisp ? e.sumDisplacement / e.nDisp : NaN,
+        medianSpeed: e.nSpd ? e.sumSpeed / e.nSpd : NaN,
+        tortuosity: e.nTort ? e.sumTort / e.nTort : NaN,
+        r: vecR,
+        orientationR: vecR,
+      };
+    });
   }
 
   function currentColumns() {
+    const {perData, name: uName, speedName} = unitSpec();
     if (tableMode === "animals") {
       return [
         {key: "animal", label: "Animal (fly@VR)", numeric: false},
-        {key: "config", label: "Treatments", numeric: false},
+        {key: "config", label: "Treatments", numeric: false, read: r => resolveAnimalRowMetrics(r).treatments},
         {key: "sex", label: "Sex", numeric: false},
         {key: "trials", label: "Trials", numeric: true, fmt: v => formatCount(v)},
-        {key: "duration", label: "Mean dur (s)", numeric: true, fmt: v => formatNumber(v, 1)},
-        {key: "distance", label: "Mean path", numeric: true, fmt: v => formatNumber(v, 1)},
-        {key: "displacement", label: "Mean disp", numeric: true, fmt: v => formatNumber(v, 1)},
-        {key: "medianSpeed", label: "Mean speed", numeric: true, fmt: v => formatNumber(v, 2)},
+        {key: "duration", label: "Mean dur (s)", numeric: true, read: r => resolveAnimalRowMetrics(r).meanDuration, fmt: v => formatNumber(v, 1)},
+        {key: "distance", label: `Mean path (${uName})`, numeric: true, read: r => Number(r.distance) * perData, fmt: v => formatNumber(v, 1)},
+        {key: "displacement", label: `Mean disp (${uName})`, numeric: true, read: r => Number(r.displacement) * perData, fmt: v => formatNumber(v, 1)},
+        {key: "medianSpeed", label: `Mean speed (${speedName})`, numeric: true, read: r => Number(r.medianSpeed) * perData, fmt: v => formatNumber(v, 2)},
         {key: "tortuosity", label: "Mean tort.", numeric: true, fmt: v => formatNumber(v, 2)},
-        {key: "orientationR", label: "Mean R", numeric: true, fmt: v => formatResultantR(v, 2)},
+        {key: "orientationR", label: "Mean R", numeric: true, read: r => resolveAnimalRowMetrics(r).meanR, fmt: v => formatResultantR(v, 2)},
       ];
     }
     return [
@@ -358,9 +423,9 @@ export function mountInspectorAndSummaryTable(ctx) {
       {key: "sex", label: "Meta", numeric: false, read: r => [r.sex, r.stepName, r.comment].filter(Boolean).join(" · ") || "—"},
       {key: "replicate", label: "Rep (T/S)", numeric: true, fmt: (_, r) => `${r.replicate} (T${r.trial ?? 0}/S${r.step ?? 0})`},
       {key: "duration", label: "Dur (s)", numeric: true, fmt: v => formatNumber(v, 1)},
-      {key: "distance", label: "Path", numeric: true, fmt: v => formatNumber(v, 1)},
-      {key: "displacement", label: "Disp", numeric: true, fmt: v => formatNumber(v, 1)},
-      {key: "medianSpeed", label: "Med speed", numeric: true, fmt: v => formatNumber(v, 2)},
+      {key: "distance", label: `Path (${uName})`, numeric: true, read: r => Number(r.distance) * perData, fmt: v => formatNumber(v, 1)},
+      {key: "displacement", label: `Disp (${uName})`, numeric: true, read: r => Number(r.displacement) * perData, fmt: v => formatNumber(v, 1)},
+      {key: "medianSpeed", label: `Med speed (${speedName})`, numeric: true, read: r => Number(r.medianSpeed) * perData, fmt: v => formatNumber(v, 2)},
       {key: "tortuosity", label: "Tort.", numeric: true, fmt: v => formatNumber(v, 2)},
       {key: "orientationR", label: "Body R", numeric: true, fmt: v => formatResultantR(v, 2)},
     ];
@@ -371,7 +436,7 @@ export function mountInspectorAndSummaryTable(ctx) {
     const rawRows = tableMode === "animals" ? buildAnimalRows(trialRows) : trialRows;
     const q = tableQuery.trim().toLowerCase();
     const filtered = q ? rawRows.filter(r => {
-      const hay = `${r.animal} ${r.displayConfig || r.config} ${r.scene || ""} ${r.sex || ""} ${r.comment || ""} ${r.folder || ""} ${r.file || ""}`.toLowerCase();
+      const hay = `${r.animal} ${r.panelName || r.displayConfig || r.config || ""} ${r.scene || ""} ${r.sex || ""} ${r.comment || ""} ${r.folder || ""} ${r.file || ""}`.toLowerCase();
       return hay.includes(q);
     }) : rawRows;
 
@@ -424,11 +489,7 @@ export function mountInspectorAndSummaryTable(ctx) {
     const cols = currentColumns();
     const shownRows = rows.slice(0, 300);
 
-    // Preserve focus if user is typing in search input
     let cardEl = host.querySelector(".summary-table-card");
-    let tbodyEl;
-    let theadRowEl;
-    let countNoteEl;
     if (!cardEl) {
       host.innerHTML = `
         <article class="statistics-card summary-table-card">
@@ -453,7 +514,6 @@ export function mountInspectorAndSummaryTable(ctx) {
             </table>
           </div>
         </article>`;
-      cardEl = host.querySelector(".summary-table-card");
       host.querySelector("#summary-mode-pills")?.addEventListener("click", event => {
         const btn = event.target.closest("button[data-mode]");
         if (!btn) return;
@@ -472,9 +532,9 @@ export function mountInspectorAndSummaryTable(ctx) {
       host.querySelector("#summary-export-csv")?.addEventListener("click", exportSummaryCsv);
     }
 
-    countNoteEl = host.querySelector("#summary-table-count");
-    theadRowEl = host.querySelector("#summary-thead-row");
-    tbodyEl = host.querySelector("#summary-tbody");
+    const countNoteEl = host.querySelector("#summary-table-count");
+    const theadRowEl = host.querySelector("#summary-thead-row");
+    const tbodyEl = host.querySelector("#summary-tbody");
 
     if (countNoteEl) {
       const capText = rows.length > shownRows.length ? ` (showing top ${formatCount(shownRows.length)}; CSV exports all ${formatCount(rows.length)})` : "";
@@ -528,9 +588,20 @@ export function mountInspectorAndSummaryTable(ctx) {
     }
   }
 
+  function refreshUnits() {
+    if (uiStore.pinnedDetail) {
+      showPinnedTrial(uiStore.pinnedDetail, uiStore.pinnedSegment, {preserveMinimized: true});
+    }
+    if (byId("summary-table-host")?.querySelector(".summary-table-card")) {
+      renderSummaryTable(lastStatistics);
+    }
+  }
+
   return {
     refreshCatalogLookup,
     showPinnedTrial,
+    syncViewMode,
+    refreshUnits,
     closePinnedTrial,
     clearSoloSegment,
     clearExcludedSegments,
