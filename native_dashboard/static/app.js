@@ -1493,10 +1493,14 @@ function handleWorkerMessage(event) {
   const message = event.data;
   if (message.type === "ready") {
     workerReady = true;
+    if (datasetHeader && Number.isFinite(message.medianDt) && message.medianDt > 0) {
+      datasetHeader.medianDtMs = message.medianDt * 1000;
+    }
     if (message.live) {
       queueCompute(scopeForCurrentView(), {liveRefresh: true});
       return;
     }
+    datasetSummary();
     applyButton.disabled = false;
     byId("export-button").disabled = false;
     setStatus("working", "Preparing visible view", "The current layer is calculated first; other analyses refresh immediately afterward.");

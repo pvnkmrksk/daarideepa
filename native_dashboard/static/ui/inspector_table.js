@@ -62,8 +62,12 @@ export function normalizeTrialDetail(raw, segIndex, uiStore) {
     tortuosity: Number.isFinite(Number(m.tortuosity)) ? Number(m.tortuosity) : base.tortuosity,
     orientationR: Number.isFinite(Number(m.orientationR)) ? Number(m.orientationR) : base.orientationR,
     movementR: Number.isFinite(Number(m.movementR)) ? Number(m.movementR) : base.movementR,
+    steeringVar: Number.isFinite(Number(m.steeringVar)) ? Number(m.steeringVar) : base.steeringVar,
+    altitudeMin: Number.isFinite(Number(m.altitudeMin)) ? Number(m.altitudeMin) : NaN,
+    altitudeMax: Number.isFinite(Number(m.altitudeMax)) ? Number(m.altitudeMax) : NaN,
+    emptyRig: Boolean(m.emptyRig ?? base.emptyRig),
     flightStatus: m.flightStatus,
-    flightFraction: Number.isFinite(Number(m.flightFraction)) ? Number(m.flightFraction) : NaN,
+    flightFraction: Number.isFinite(Number(m.flightFraction)) ? Number(m.flightFraction) : base.flightFraction,
   };
 }
 
@@ -176,6 +180,13 @@ export function mountInspectorAndSummaryTable(ctx) {
           : formatCount(detail.points),
       ],
     ];
+    if (Number.isFinite(detail.altitudeMin) && Number.isFinite(detail.altitudeMax)
+        && (Math.abs(detail.altitudeMin) > 1e-3 || Math.abs(detail.altitudeMax) > 1e-3)) {
+      cells.push(["Altitude Y", `${formatNumber(detail.altitudeMin, 1)}…${formatNumber(detail.altitudeMax, 1)}`]);
+    }
+    if (Number.isFinite(detail.steeringVar)) {
+      cells.push(["Steer var", formatNumber(detail.steeringVar, 3)]);
+    }
     metricsEl.innerHTML = cells.map(([k, v]) => `<div class="pinned-metric"><span>${escapeHtml(k)}</span><b>${escapeHtml(v)}</b></div>`).join("");
     syncActionButtons(detail);
     highlightSegmentOnPaths(detail.seg);

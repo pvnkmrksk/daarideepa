@@ -337,9 +337,12 @@ selectCoordinateFrame(state);
 def test_choice_counts_are_unique_exclusive_and_keep_pre_roi_denominator(choice_binary):
     actual = worker(CHOICE_INIT + """
 const analysis=buildAnalysis(state), roi=buildRoi(state,analysis);
+data.rowDt=null;
+const legacyRoi=buildRoi(state, buildAnalysis(state));
 ({choice:roi.choice, animalTrials:roi.animalTrials, leftReached:roi.leftReachedCount,
  rightReached:roi.rightReachedCount, leftResidence:roi.leftResidence,
- rightResidence:roi.rightResidence, times:roi.timeValues, sides:roi.timeSides,
+ rightResidence:roi.rightResidence, legacyLeftResidence:legacyRoi.leftResidence,
+ legacyRightResidence:legacyRoi.rightResidence, times:roi.timeValues, sides:roi.timeSides,
  base:analysis.roiBaseSegments.length, visible:analysis.visibleSegments.length});
 """, choice_binary)
     counts = actual["choice"][0]
@@ -354,9 +357,12 @@ const analysis=buildAnalysis(state), roi=buildRoi(state,analysis);
     assert counts["pValue"] == 1
     assert counts["rightFraction"] == .5
     assert actual["animalTrials"] == [5]
-    # Duplicate target objects cannot multiply same-side sample residence.
-    assert actual["leftResidence"] == pytest.approx([.8])
-    assert actual["rightResidence"] == pytest.approx([1])
+    # Duplicate target objects cannot multiply same-side residence under either
+    # exact DDPK v2.1 trapezoidal rowDt (2.5s / 5 = 0.5s) or legacy v1 medianDt.
+    assert actual["leftResidence"] == pytest.approx([.5])
+    assert actual["rightResidence"] == pytest.approx([.5])
+    assert actual["legacyLeftResidence"] == pytest.approx([.8])
+    assert actual["legacyRightResidence"] == pytest.approx([1])
     # Tail trimming removes the later Right reach from the Left-first trial.
     assert len(actual["times"]) == 4
     assert actual["sides"].count(1) == 2

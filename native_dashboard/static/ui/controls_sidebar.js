@@ -160,7 +160,10 @@ export function renderDatasetSummary({datasetHeader, visible = null, liveMode, b
     const sourceRows = Number(counts.sourceRows) || Number(counts.retainedRows) || 0;
     const retainPct = sourceRows > 0 ? Math.round((counts.retainedRows / sourceRows) * 100) : 100;
     const parts = [`Retained ${formatCount(counts.retainedRows)} / ${formatCount(sourceRows)} source rows (${retainPct}%)`];
-    const dtMs = Number(datasetHeader.medianDtMs ?? datasetHeader.telemetry?.medianDtMs);
+    const workerDtMs = Number.isFinite(Number(visible?.medianDt)) && Number(visible.medianDt) > 0
+      ? Number(visible.medianDt) * 1000
+      : NaN;
+    const dtMs = Number(datasetHeader.medianDtMs ?? datasetHeader.telemetry?.medianDtMs ?? workerDtMs);
     const hz = Number(datasetHeader.cadenceHz ?? datasetHeader.telemetry?.cadenceHz);
     if (Number.isFinite(hz) && hz > 0) parts.push(`${formatNumber(hz, 0)} Hz`);
     else if (Number.isFinite(dtMs) && dtMs > 0) parts.push(`eff. Δt ${formatNumber(dtMs, 1)} ms`);
