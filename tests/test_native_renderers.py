@@ -16,18 +16,85 @@ def _run_node(assertions):
         pytest.skip("Node.js is required for native renderer contracts")
     harness = r"""
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const root = process.argv[1];
-function load(file, names, extras = {}) {
-  const context = vm.createContext(extras);
-  let source = fs.readFileSync(root + '/native_dashboard/static/' + file, 'utf8');
-  source = source.replace(/^import .*;\n/m, '').replace(/^export /gm, '');
-  vm.runInContext(source + '\nthis.exports = {' + names.join(',') + '};', context);
-  return {context, ...context.exports};
+
+function transpileEsmToCjs(source) {
+  let modIdx = 0;
+  let code = source.replace(/^\s*import\s*\{([\s\S]*?)\}\s*from\s*["']([^"']+)["']\s*;?/gm, (_, list, spec) => {
+    const bindings = list.split(',').map(s => s.trim()).filter(Boolean).map(item => {
+      const parts = item.split(/\s+as\s+/);
+      return parts.length === 2 ? `${parts[0].trim()}: ${parts[1].trim()}` : parts[0].trim();
+    });
+    return `const {${bindings.join(', ')}} = __require(${JSON.stringify(spec)});`;
+  });
+  code = code.replace(/^\s*export\s*\{([\s\S]*?)\}\s*from\s*["']([^"']+)["']\s*;?/gm, (_, list, spec) => {
+    const ref = `__reexp_${modIdx++}`;
+    const lines = [`const ${ref} = __require(${JSON.stringify(spec)});`];
+    for (const item of list.split(',').map(s => s.trim()).filter(Boolean)) {
+      const parts = item.split(/\s+as\s+/);
+      const src = parts[0].trim();
+      const dst = (parts[1] || parts[0]).trim();
+      lines.push(`Object.defineProperty(exports, ${JSON.stringify(dst)}, {enumerable: true, get: () => ${ref}[${JSON.stringify(src)}]});`);
+    }
+    return lines.join('\n');
+  });
+  code = code.replace(/^\s*export\s*\{([\s\S]*?)\}\s*;?/gm, (_, list) => {
+    const lines = [];
+    for (const item of list.split(',').map(s => s.trim()).filter(Boolean)) {
+      const parts = item.split(/\s+as\s+/);
+      const src = parts[0].trim();
+      const dst = (parts[1] || parts[0]).trim();
+      lines.push(`Object.defineProperty(exports, ${JSON.stringify(dst)}, {enumerable: true, get: () => ${src}});`);
+    }
+    return lines.join('\n');
+  });
+  const exportedNames = [];
+  code = code.replace(/^\s*export\s+(async\s+function|function|class)\s+([A-Za-z_$][\w$]*)/gm, (_, kw, name) => {
+    exportedNames.push(name);
+    return `${kw} ${name}`;
+  });
+  code = code.replace(/^\s*export\s+(const|let|var)\s+([A-Za-z_$][\w$]*)/gm, (_, kw, name) => {
+    exportedNames.push(name);
+    return `${kw} ${name}`;
+  });
+  for (const name of exportedNames) {
+    code += `\nObject.defineProperty(exports, ${JSON.stringify(name)}, {enumerable: true, get: () => ${name}});`;
+  }
+  return code;
 }
-const native = load('renderers.js', ['TrajectoryRenderer', 'PolarRenderer', 'NATIVE_PALETTE', 'NEUTRAL_INDEX', 'SEQUENTIAL_OFFSET', 'NON_FLYING_COLOR_BIT', 'NON_FLYING_OPACITY', 'desaturateNonFlying', 'formatNumber', 'drawCurrentPoses', 'setDisplayUnits', 'displayUnits']);
-const charts = load('echarts_renderers.js', ['EChartsMetricsRenderer', 'EChartsRoiRenderer', 'EChartsHistogramRenderer', 'EChartsPolarRenderer', 'EChartsHeadingRenderer', 'compactLetters'], native);
+
+const sharedContext = vm.createContext({Intl});
+const moduleCache = new Map();
+
+function requireStatic(relPath) {
+  const cleanRel = relPath.replace(/^\/static\//, '');
+  if (moduleCache.has(cleanRel)) return moduleCache.get(cleanRel);
+  const exportsObj = {};
+  moduleCache.set(cleanRel, exportsObj);
+  const fullPath = path.join(root, 'native_dashboard', 'static', cleanRel);
+  const cjs = transpileEsmToCjs(fs.readFileSync(fullPath, 'utf8'));
+  const fn = vm.runInContext(`(function(exports, __require) {\n${cjs}\n})`, sharedContext, {filename: cleanRel});
+  fn(exportsObj, spec => {
+    if (spec.startsWith('/static/')) return requireStatic(spec.slice('/static/'.length));
+    return requireStatic(path.posix.normalize(path.posix.join(path.posix.dirname(cleanRel), spec)));
+  });
+  return exportsObj;
+}
+
+function load(file, names) {
+  const mod = requireStatic(file);
+  const picked = {context: sharedContext};
+  for (const name of names) {
+    Object.defineProperty(picked, name, {enumerable: true, get: () => mod[name]});
+  }
+  return picked;
+}
+
+const native = load('renderers.js', ['TrajectoryRenderer', 'exportSpatialSvg', 'NATIVE_PALETTE', 'NEUTRAL_INDEX', 'SEQUENTIAL_OFFSET', 'NON_FLYING_COLOR_BIT', 'NON_FLYING_OPACITY', 'desaturateNonFlying', 'formatNumber', 'drawCurrentPoses', 'setDisplayUnits', 'displayUnits']);
+const charts = load('echarts_renderers.js', ['EChartsMetricsRenderer', 'EChartsRoiRenderer', 'EChartsHistogramRenderer', 'EChartsPolarRenderer', 'EChartsHeadingRenderer', 'compactLetters']);
 function renderer(Type, data) {
   const result = Object.create(Type.prototype);
   Object.assign(result, {data, host: {clientWidth: 1200, clientHeight: 750}, fraction: 1});
@@ -207,6 +274,18 @@ const data = {panelCount: 1, panelNames: ['All'], animalNames: ['Animal'],
 };
 const chart = renderer(charts.EChartsPolarRenderer, data);
 chart.radialMax = 1;
+chart.densityRadialZoom = 1;
+for (const mode of ['histogram', 'vectors', 'density']) {
+  data.mode = mode;
+  const opt = chart.option();
+  for (const s of opt.series) {
+    for (const datum of s.data || []) {
+      const coords = Array.isArray(datum) ? datum : (datum.value || []);
+      assert.ok(coords.every(Number.isFinite), `Non-finite polar coordinate in ${mode}: ${JSON.stringify(coords)}`);
+    }
+  }
+}
+data.mode = 'histogram';
 const histogram = chart.option();
 assert.ok(histogram.series[0].data.every(point => point[0] === 0));
 data.mode = 'vectors';
@@ -214,14 +293,6 @@ assert.equal(chart.option().series.length, 0);
 data.mode = 'density';
 assert.ok(chart.option().series[0].data.some(point => point[0] > 0));
 assert.equal(rawDensity.reduce((total, count) => total + count, 0), 2);
-const legacy = renderer(native.PolarRenderer, data);
-legacy.width = 400; legacy.height = 400; legacy.begin = () => {};
-const nonfinite = [];
-legacy.ctx = new Proxy({}, {get: (_target, key) => (...args) => {
-  if (['lineTo', 'moveTo', 'arc'].includes(key) && args.some(value => !Number.isFinite(value))) nonfinite.push(args);
-}});
-legacy.draw();
-assert.equal(nonfinite.length, 0);
 """)
 
 

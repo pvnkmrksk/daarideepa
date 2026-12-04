@@ -24,18 +24,79 @@ const baseline = argument("--baseline", "HEAD");
 const repeats = Math.max(1, Math.min(100, Number(argument("--repeats", 6)) || 6));
 const rendererPath = "native_dashboard/static/echarts_renderers.js";
 
-function loadRenderers(source) {
-  // The measured option builders require a palette/formatter, but never create
-  // a DOM node or ECharts instance. Keep the same lightweight dependencies in
-  // both versions, so observer setup and library loading do not enter timings.
-  const context = vm.createContext({
-    NATIVE_PALETTE: Array(100).fill("#123456"),
-    NEUTRAL_INDEX: 20, SEQUENTIAL_OFFSET: 24,
-    formatNumber: value => String(value),
+function transpileEsmToCjs(source) {
+  let modIdx = 0;
+  let code = source.replace(/^\s*import\s*\{([\s\S]*?)\}\s*from\s*["']([^"']+)["']\s*;?/gm, (_, list, spec) => {
+    const bindings = list.split(",").map(s => s.trim()).filter(Boolean).map(item => {
+      const parts = item.split(/\s+as\s+/);
+      return parts.length === 2 ? `${parts[0].trim()}: ${parts[1].trim()}` : parts[0].trim();
+    });
+    return `const {${bindings.join(", ")}} = __require(${JSON.stringify(spec)});`;
   });
-  const script = source.replace(/^import .*;\n/m, "").replace(/^export /gm, "");
-  vm.runInContext(`${script}\nthis.Renderers={EChartsMetricsRenderer,EChartsRoiRenderer};`, context);
-  return context.Renderers;
+  code = code.replace(/^\s*export\s*\{([\s\S]*?)\}\s*from\s*["']([^"']+)["']\s*;?/gm, (_, list, spec) => {
+    const ref = `__reexp_${modIdx++}`;
+    const lines = [`const ${ref} = __require(${JSON.stringify(spec)});`];
+    for (const item of list.split(",").map(s => s.trim()).filter(Boolean)) {
+      const parts = item.split(/\s+as\s+/);
+      const src = parts[0].trim();
+      const dst = (parts[1] || parts[0]).trim();
+      lines.push(`Object.defineProperty(exports, ${JSON.stringify(dst)}, {enumerable: true, get: () => ${ref}[${JSON.stringify(src)}]});`);
+    }
+    return lines.join("\n");
+  });
+  code = code.replace(/^\s*export\s*\{([\s\S]*?)\}\s*;?/gm, (_, list) => {
+    const lines = [];
+    for (const item of list.split(",").map(s => s.trim()).filter(Boolean)) {
+      const parts = item.split(/\s+as\s+/);
+      const src = parts[0].trim();
+      const dst = (parts[1] || parts[0]).trim();
+      lines.push(`Object.defineProperty(exports, ${JSON.stringify(dst)}, {enumerable: true, get: () => ${src}});`);
+    }
+    return lines.join("\n");
+  });
+  const exportedNames = [];
+  code = code.replace(/^\s*export\s+(async\s+function|function|class)\s+([A-Za-z_$][\w$]*)/gm, (_, kw, name) => {
+    exportedNames.push(name);
+    return `${kw} ${name}`;
+  });
+  code = code.replace(/^\s*export\s+(const|let|var)\s+([A-Za-z_$][\w$]*)/gm, (_, kw, name) => {
+    exportedNames.push(name);
+    return `${kw} ${name}`;
+  });
+  for (const name of exportedNames) {
+    code += `\nObject.defineProperty(exports, ${JSON.stringify(name)}, {enumerable: true, get: () => ${name}});`;
+  }
+  return code;
+}
+
+function resolveModulePath(fromPath, specifier) {
+  if (specifier.startsWith("/static/")) {
+    return `native_dashboard${specifier}`;
+  }
+  if (specifier.startsWith(".")) {
+    return path.posix.normalize(path.posix.join(path.posix.dirname(fromPath), specifier));
+  }
+  throw new Error(`Unsupported import specifier: ${specifier}`);
+}
+
+function loadRenderers(readRelFile) {
+  const context = vm.createContext({Intl});
+  const cache = new Map();
+  function requireRel(relPath) {
+    if (cache.has(relPath)) return cache.get(relPath);
+    const exportsObj = {};
+    cache.set(relPath, exportsObj);
+    const raw = readRelFile(relPath);
+    const cjs = transpileEsmToCjs(raw);
+    const fn = vm.runInContext(
+      `(function(exports, __require) {\n${cjs}\n})`,
+      context,
+      {filename: relPath},
+    );
+    fn(exportsObj, spec => requireRel(resolveModulePath(relPath, spec)));
+    return exportsObj;
+  }
+  return requireRel(rendererPath);
 }
 
 const observations = 6000, animalCount = 40, panelCount = 12, errorCount = 200000;
@@ -53,7 +114,7 @@ const metrics = {
 };
 const pairedCount = animalCount * panelCount;
 const roi = {
-  panelNames, animalNames,
+  panelCount, panelNames, animalNames,
   animalCode: Array.from({length: pairedCount}, (_, index) => index % animalCount),
   animalPanel: Array.from({length: pairedCount}, (_, index) => Math.floor(index / animalCount)),
   leftFraction: Array(pairedCount).fill(.4), rightFraction: Array(pairedCount).fill(.6),
@@ -73,12 +134,12 @@ console.log(JSON.stringify({
   roiTimeValues: times.length, roiHeadingErrors: errors.length,
 }));
 
-const sources = [
-  ["baseline", execFileSync("git", ["show", `${baseline}:${rendererPath}`], {cwd: root, encoding: "utf8"})],
-  ["working-tree", fs.readFileSync(path.join(root, rendererPath), "utf8")],
+const readers = [
+  ["baseline", rel => execFileSync("git", ["show", `${baseline}:${rel}`], {cwd: root, encoding: "utf8"})],
+  ["working-tree", rel => fs.readFileSync(path.join(root, rel), "utf8")],
 ];
-for (const [version, source] of sources) {
-  const types = loadRenderers(source);
+for (const [version, readRelFile] of readers) {
+  const types = loadRenderers(readRelFile);
   for (const [type, data] of [["EChartsMetricsRenderer", metrics], ["EChartsRoiRenderer", roi]]) {
     const renderer = Object.assign(Object.create(types[type].prototype), {
       data, host: {clientWidth: 1200, clientHeight: 800},
