@@ -137,7 +137,8 @@ export class LiveWindow {
       }
       current.add(id);
       const samples = this.rigs.get(id), previous = samples.at(-1);
-      const {x, z} = pose, yaw = pose.yaw ?? rig.headingDegrees, marker = rig.poseContinuityId;
+      const {x, z} = pose, y = finite(pose.y) ? pose.y : NaN;
+      const yaw = pose.yaw ?? rig.headingDegrees, marker = rig.poseContinuityId;
       const dt = clock - (previous?.clock ?? clock);
       const markerKnown = Number.isSafeInteger(marker) && Number.isSafeInteger(previous?.marker);
       const gap = !previous || !this.present.has(id) || previous.block !== this.block || dt <= 0 || dt > 1
@@ -146,7 +147,7 @@ export class LiveWindow {
       const distance = gap ? 0 : Math.hypot(x - previous.x, z - previous.z);
       const rawSpeed = gap ? NaN : distance / dt;
       const movement = distance > 0 ? Math.atan2(x - previous.x, z - previous.z) * 180 / Math.PI : NaN;
-      const point = {block: this.block, clock, x, z, marker, gap, distance, rawSpeed, movement,
+      const point = {block: this.block, clock, x, y, z, marker, gap, distance, rawSpeed, movement,
         orientation: finite(yaw) ? wrap(yaw) : NaN};
       let speedSum = 0, speedCount = 0, path = 0;
       if (!gap) {
@@ -185,6 +186,9 @@ export class LiveWindow {
     ].map(key => [key, []]));
     const segmentIds = [];
 
+    const yValues = [];
+    let hasAltitudeY = false;
+
     for (const [id, points] of this.rigs) {
       for (let start = 0, end = 0; start < points.length; start = end) {
         const block = points[start].block;
@@ -199,17 +203,20 @@ export class LiveWindow {
           if (!names[key].has(label)) names[key].set(label, names[key].size);
           columns["segment" + key[0].toUpperCase() + key.slice(1)].push(names[key].get(label));
         }
-        let distance = 0, displacement = 0, spanStart = points[start];
+        let distance = 0, sumDx = 0, sumDz = 0, spanStart = points[start];
         const speeds = [], tortuosities = [];
         const circular = {orientation: [0, 0, 0], movement: [0, 0, 0]};
         for (let index = start; index < end; index += 1) {
           const point = points[index], gap = index === start || point.gap;
           if (gap && index > start) {
             const previous = points[index - 1];
-            displacement += Math.hypot(previous.x - spanStart.x, previous.z - spanStart.z);
+            sumDx += previous.x - spanStart.x;
+            sumDz += previous.z - spanStart.z;
             spanStart = point;
           }
           columns.x.push(point.x); columns.z.push(point.z);
+          if (finite(point.y)) hasAltitudeY = true;
+          yValues.push(point.y);
           columns.time.push(point.clock - block.start);
           columns.segment.push(segment); columns.breakBefore.push(Number(gap));
           for (const key of ["speed", "rawSpeed", "orientation", "movement", "tortuosity"]) {
@@ -227,14 +234,19 @@ export class LiveWindow {
           }
         }
         const last = points[end - 1];
-        displacement += Math.hypot(last.x - spanStart.x, last.z - spanStart.z);
+        sumDx += last.x - spanStart.x;
+        sumDz += last.z - spanStart.z;
+        const displacement = Math.hypot(sumDx, sumDz);
+        const pointCount = end - start;
         speeds.sort((a, b) => a - b); tortuosities.sort((a, b) => a - b);
         const resultant = ([sin, cos, count]) => count ? Math.min(1, Math.hypot(sin, cos) / count) : NaN;
         const stats = {Trial: block.trial, Step: block.step, Replicate: block.replicate,
-          OrientationR: resultant(circular.orientation), MovementR: resultant(circular.movement),
-          Points: end - start, Distance: distance, Displacement: displacement,
+          OrientationR: pointCount > 1 ? resultant(circular.orientation) : NaN,
+          MovementR: pointCount > 1 ? resultant(circular.movement) : NaN,
+          Points: pointCount, Distance: distance, Displacement: displacement,
           PeakSpeed: speeds.at(-1) ?? 0, MedianSpeed: percentile(speeds, .5),
-          Tortuosity: percentile(tortuosities, .5, 1), Duration: last.clock - block.start};
+          Tortuosity: pointCount > 1 ? percentile(tortuosities, .5, 1) : NaN,
+          Duration: last.clock - block.start};
         for (const key of statsKeys) columns["segment" + key].push(stats[key]);
         columns.segmentMirrorSign.push(1);
       }
@@ -243,6 +255,7 @@ export class LiveWindow {
       columns[key] = key === "segment" ? Uint32Array.from(values)
         : key === "breakBefore" ? Uint8Array.from(values) : Float32Array.from(values);
     }
+    if (hasAltitudeY) columns.y = Float32Array.from(yValues);
     const categories = Object.fromEntries(categoryKeys.map(key => [key, [...names[key].keys()]]));
     const filterHistograms = {
       trial: histogram(columns.segmentTrial), step: histogram(columns.segmentStep),
@@ -252,11 +265,12 @@ export class LiveWindow {
     };
     const ranges = Object.fromEntries(Object.entries(filterHistograms).map(([key, item]) => [key, item.range]));
     ranges.peakSpeed = ranges.peak;
-    for (const key of ["x", "z", "speed", "rawSpeed"]) {
+    for (const key of ["x", "z", "speed", "rawSpeed", ...(hasAltitudeY ? ["y"] : [])]) {
       let lo = Infinity, hi = -Infinity;
       for (const value of columns[key]) if (finite(value)) { lo = Math.min(lo, value); hi = Math.max(hi, value); }
       ranges[key] = finite(lo) ? [lo, hi] : [0, 1];
     }
+    if (hasAltitudeY) ranges.altitude = ranges.y;
     const durations = sortedFinite(columns.segmentDuration);
     const playbackQuantiles = Object.fromEntries(Object.entries({median: .5, p95: .95, p99: .99, max: 1})
       .map(([key, p]) => [key, percentile(durations, p)]));
@@ -264,6 +278,7 @@ export class LiveWindow {
     return {columns, header: {pattern, datasetId: pattern, categories, displayCategories: categories, segmentIds,
       counts: {files: 0, sourceRows: columns.x.length, retainedRows: columns.x.length,
         segments: segmentIds.length, animals: categories.animal.length},
+      telemetry: {hasAltitudeY, hasSensorPos: false, hasSteeringVar: false, hasEmptyRigs: false},
       playbackQuantiles, playbackMax: playbackQuantiles.p95, filterHistograms, ranges, rois}};
   }
 }

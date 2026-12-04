@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
 
 async function main() {
@@ -45,9 +46,23 @@ async function main() {
   assert.ok(Number.isNaN(columns.movement[2]));
 
   const messages = [];
-  const worker = {self: {}, postMessage: message => messages.push(message), performance};
+  const staticDir = path.resolve('native_dashboard/static');
+  const worker = {
+    self: {},
+    postMessage: message => messages.push(message),
+    performance,
+    importScripts: (...urls) => {
+      for (const url of urls) {
+        const clean = String(url).replace(/^\/static\//, '');
+        const resolved = path.resolve(staticDir, clean);
+        vm.runInContext(fs.readFileSync(resolved, 'utf8'), worker, {filename: resolved});
+      }
+    },
+  };
+  worker.self.importScripts = worker.importScripts;
   vm.createContext(worker);
-  vm.runInContext(fs.readFileSync('native_dashboard/static/worker.js', 'utf8'), worker);
+  const workerEntry = path.join(staticDir, 'worker.js');
+  vm.runInContext(fs.readFileSync(workerEntry, 'utf8'), worker, {filename: workerEntry});
   worker.self.onmessage({data: {type: 'init', header, columns}});
   worker.self.onmessage({data: {type: 'compute', scope: 'full', requestId: 1,
     state: {groupBy: 'all', colorBy: 'none', panelColumns: 1, pointBudget: 1000, binSize: 1}}});
@@ -87,6 +102,27 @@ async function main() {
   const bounded = live.dataset();
   assert.equal(bounded.header.counts.animals, 32);
   assert.equal(bounded.header.counts.retainedRows, 32 * 1800);
+
+  // Vector-sum displacement across pose continuity gaps + optional 3D altitude (pose.y)
+  const loopLive = new LiveWindow();
+  const emitLoop = (seq, x, y, marker) => {
+    const frame = {
+      schemaVersion: 2, sequence: seq, timestampUtc: time(seq * .1), realtimeSeconds: seq * .1,
+      experimentContext: identity,
+      system: {sceneName: 'Choice', sceneNumber: 1, trialNumber: 1, running: true},
+      rigs: [{vrId: 'VR1', active: true, poseContinuityId: marker, pose: {x, y, z: 0, yaw: 0}}],
+    };
+    loopLive.ingest({receiver}, frame, {});
+  };
+  emitLoop(1, 0, 1.5, 1);
+  emitLoop(2, 10, 2.5, 1);
+  emitLoop(3, 50, 3.0, 2); // teleport reset (+40 jump discounted)
+  emitLoop(4, 40, 4.5, 2); // continuous -10 cancels +10 -> net vector displacement == 0
+  const loopDs = loopLive.dataset();
+  assert.equal(loopDs.columns.segmentDistance[0], 20);
+  assert.equal(loopDs.columns.segmentDisplacement[0], 0);
+  assert.equal(loopDs.header.telemetry.hasAltitudeY, true);
+  assert.deepEqual([...loopDs.columns.y], [1.5, 2.5, 3, 4.5]);
   console.log('PASS: live and recorded worker products, reset and trial links, legacy fallback, metadata and history bounds');
 }
 

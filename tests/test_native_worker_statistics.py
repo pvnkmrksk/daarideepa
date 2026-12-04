@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="Node is needed to execute the production worker")
 RUNNER = r"""
-const fs = require('node:fs'), vm = require('node:vm');
+const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 let binary = null, payloadHeader = null, payloadBodyOffset = 0;
 if (input.payload) {
@@ -34,10 +34,22 @@ if (input.payload) {
   payloadBodyOffset = 4 + size + payloadHeader.bodyPadding;
 }
 const messages = [];
-const context = vm.createContext({self: {}, performance, binary, payloadHeader,
-  payloadBodyOffset, structuredClone, postMessage: value => messages.push(value), messages});
+const staticDir = path.dirname(path.resolve(input.worker));
+const sandbox = {
+  self: {}, performance, binary, payloadHeader,
+  payloadBodyOffset, structuredClone, postMessage: value => messages.push(value), messages,
+  importScripts: (...urls) => {
+    for (const url of urls) {
+      const clean = String(url).replace(/^\/static\//, '');
+      const resolved = path.resolve(staticDir, clean);
+      vm.runInContext(fs.readFileSync(resolved, 'utf8'), context, {filename: resolved, timeout: 20000});
+    }
+  },
+};
+sandbox.self.importScripts = sandbox.importScripts;
+const context = vm.createContext(sandbox);
 const source = fs.readFileSync(input.worker, 'utf8');
-const result = vm.runInContext(source + '\n' + input.script, context, {timeout: 20000});
+const result = vm.runInContext(source + '\n' + input.script, context, {filename: input.worker, timeout: 20000});
 process.stdout.write(JSON.stringify(result, (_, value) =>
   ArrayBuffer.isView(value) ? Array.from(value) : value));
 """
@@ -617,3 +629,96 @@ compute({scope:'polar',requestId:4,state});
 ({calls,samePool});
 """, choice_binary)
     assert actual == {"calls": 2, "samePool": True}
+
+
+def test_circular_permutation_4999_resolves_holm_across_many_panels():
+    actual = worker("""
+const panelCount=8, perPanel=10, total=panelCount*perPanel;
+const panel=new Uint16Array(total), angle=new Float32Array(total), r=new Float32Array(total).fill(.96);
+for (let p=0; p<panelCount; p++) {
+  const mu=-140+p*40;
+  for (let k=0; k<perPanel; k++) {
+    const i=p*perPanel+k;
+    panel[i]=p; angle[i]=mu+((k%3)-1)*1.2;
+  }
+}
+const metrics={panelCount, panelNames:Array.from({length:panelCount},(_,i)=>'P'+i), panel,
+  distance:new Float32Array(total).fill(1), displacement:new Float32Array(total).fill(1),
+  speed:new Float32Array(total).fill(1), tortuosity:new Float32Array(total).fill(1)};
+const res=buildStatistics(metrics,{panelCount,angle,r,panel});
+({pairs:res.circularPairwise.length,
+  perms:res.circularPairwise[0].permutations,
+  maxAdjP:Math.max(...res.circularPairwise.map(item=>item.adjustedP))});
+""")
+    assert actual["pairs"] == 28
+    assert actual["perms"] == 4999
+    assert actual["maxAdjP"] < 0.05
+
+
+def test_row_dt_weighting_matches_scipy_wilcoxon_and_interpolates_circle_entry():
+    win_a = np.array([0.05, 0.04, 0.06, 0.03, 0.05, 0.04])
+    win_b = np.array([0.95, 0.96, 0.94, 0.97, 0.95, 0.96])
+    expected_wilcoxon = stats.wilcoxon(win_a, win_b, method="exact")
+    actual = worker(f"""
+const a={win_a.tolist()}, b={win_b.tolist()}, ns=a.length, n=ns*2;
+const x=Float32Array.from({{length:n}},(_,i)=>i%2?5:-5);
+const z=Float32Array.from({{length:n}},(_,i)=>i%2?10:0);
+const time=Float32Array.from({{length:n}},(_,i)=>i%2?1:0);
+const rowDt=Float32Array.from({{length:n}},(_,i)=>i%2?b[i>>1]:a[i>>1]);
+const seg=Uint32Array.from({{length:n}},(_,i)=>i>>1);
+const brk=Uint8Array.from({{length:n}},(_,i)=>i%2?0:1);
+initDataset({{
+  header:{{
+    pattern:'dt', datasetId:'dt', segmentIds:Array.from({{length:ns}},(_,i)=>'s'+i),
+    counts:{{files:1,sourceRows:n,retainedRows:n,segments:ns,animals:ns}},
+    categories:{{config:['C'],mirrorConfig:['C'],scene:['S'],vr:['V1'],
+      fly:Array.from({{length:ns}},(_,i)=>'F'+i),folder:['D'],file:['f.csv'],
+      animal:Array.from({{length:ns}},(_,i)=>'F'+i+'@V1')}},
+    ranges:{{time:[0,1],x:[-10,10],z:[-2,12],speed:[0,10],rawSpeed:[0,10]}},
+    playbackQuantiles:{{median:1,p95:1,p99:1,max:1}},
+    rois:{{C:[{{x:-20,z:5,side:'left'}},{{x:0,z:5,side:'right'}}]}},
+  }},
+  columns:{{
+    x, z, time, rowDt, speed:new Float32Array(n).fill(5), rawSpeed:new Float32Array(n).fill(5),
+    orientation:Float32Array.from({{length:n}},(_,i)=>i%2?90:0),
+    movement:new Float32Array(n), tortuosity:new Float32Array(n).fill(1),
+    segment:seg, breakBefore:brk,
+    segmentConfig:new Uint16Array(ns), segmentMirrorConfig:new Uint16Array(ns),
+    segmentMirrorSign:new Int8Array(ns).fill(1), segmentScene:new Uint16Array(ns),
+    segmentVr:new Uint16Array(ns), segmentFly:Uint16Array.from({{length:ns}},(_,i)=>i),
+    segmentFolder:new Uint16Array(ns), segmentFile:new Uint16Array(ns),
+    segmentAnimal:Uint16Array.from({{length:ns}},(_,i)=>i),
+    segmentTrial:Float32Array.from({{length:ns}},(_,i)=>i), segmentStep:new Float32Array(ns),
+    segmentReplicate:new Float32Array(ns).fill(1), segmentPoints:new Float32Array(ns).fill(2),
+    segmentDuration:new Float32Array(ns).fill(1), segmentDistance:new Float32Array(ns).fill(14),
+    segmentDisplacement:new Float32Array(ns).fill(14), segmentMedianSpeed:new Float32Array(ns).fill(5),
+    segmentPeakSpeed:new Float32Array(ns).fill(5), segmentTortuosity:new Float32Array(ns).fill(1),
+    segmentOrientationR:new Float32Array(ns).fill(.7), segmentMovementR:new Float32Array(ns).fill(.7),
+  }},
+}});
+compute({{
+  scope:'report', requestId:1,
+  state:{{
+    groupBy:'all', roiReach:2.0,
+    windows:[{{xmin:-8,xmax:-2,zmin:-2,zmax:2}},{{xmin:2,xmax:8,zmin:8,zmax:12}}],
+  }},
+}});
+const out=messages.at(-1).products;
+({{
+  winSeconds:out.windows.summaries.map(s=>s.seconds),
+  winP:out.windows.paired[0].residence.p,
+  rightChoices:out.roi.choice[0].right,
+  entryTime:out.roi.timeValues[0],
+  segTableLen:out.statistics.segmentTable.length,
+  animTableLen:out.statistics.animalTable.length,
+}});
+""")
+    assert actual["winSeconds"] == pytest.approx([float(win_a.sum()), float(win_b.sum())], abs=1e-5)
+    assert actual["winP"] == pytest.approx(expected_wilcoxon.pvalue, abs=1e-9)
+    assert actual["rightChoices"] == 6
+    # Line (-5,0)->(5,10) crosses (0,5) at t=0.5 and enters circle radius 2 around (0,5) at distance 2 => fraction 0.5 - 2/sqrt(200)
+    expected_entry = 0.5 - 2.0 / np.hypot(10.0, 10.0)
+    assert actual["entryTime"] == pytest.approx(expected_entry, abs=1e-5)
+    assert actual["segTableLen"] == 6
+    assert actual["animTableLen"] == 6
+
