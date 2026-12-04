@@ -255,6 +255,8 @@ def filter_spec_from_recipe(
 
     excl_refs: list[int | str] = []
     for key_name in ("excludedSegmentIds", "excludedSegments"):
+        if excl_refs:
+            break
         seq = state.get(key_name)
         if isinstance(seq, (list, tuple)):
             for item in seq:
