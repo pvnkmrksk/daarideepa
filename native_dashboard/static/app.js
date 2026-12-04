@@ -1554,7 +1554,8 @@ function handleWorkerMessage(event) {
     if (message.requestId === latestRequest) {
       displayedRequest = message.requestId;
       renderProducts(message.products, message.summary, message.quiet, completedScope);
-      if (!message.quiet && !liveMode) {
+      const clearStaleWorking = message.quiet && statusDock?.classList.contains("working") && !pendingCompute;
+      if ((!message.quiet || clearStaleWorking) && !liveMode) {
         setStatus(
           "ready",
           "Ready for exploration",
@@ -1678,6 +1679,9 @@ async function loadDatasetFromRequest({requestFactory, sourceValue = "", restore
     uiStore.excludedSegments.clear();
     inspectorTable?.closePinnedTrial();
     inspectorTable?.refreshCatalogLookup();
+    if (byId("segment-inspector")) {
+      byId("segment-inspector").textContent = "Click near a path to inspect its exact segment.";
+    }
 
     if (resolvedSource) sourceInput.value = resolvedSource;
     byId("source-popover").open = false;

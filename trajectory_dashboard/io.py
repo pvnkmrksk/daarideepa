@@ -112,6 +112,8 @@ def _normalize_source_pattern(pattern: str) -> str:
         return ""
     if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
         text = text[1:-1].strip()
+    if text == "daarideepa:demo":
+        return str(Path(__file__).resolve().parents[1] / "examples" / "demo")
     if text.lower().startswith("file://"):
         parsed = urlparse(text)
         decoded = unquote(parsed.path or "")

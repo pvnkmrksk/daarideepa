@@ -845,3 +845,26 @@ def test_smoke_routes_and_ci_spec_path_are_valid():
         assert len(resp.data) > 100
 
 
+def test_load_view_recipe_supports_synthetic_demo_source():
+    demo_recipe = {
+        "schema": "daari-deepa-view/v1",
+        "source": "daarideepa:demo",
+        "state": {"groupBy": "config", "filters": {}, "ranges": {}},
+    }
+    res = load_view_recipe(demo_recipe)
+    assert res.dataset.pattern == "daarideepa:demo"
+    assert res.filter_result.filtered is not None
+    assert int(res.filter_result.filtered["_seg_id"].nunique()) == 40
+    assert len(res.groups) == 2
+
+    empty_demo = {
+        "schema": "daari-deepa-view/v1",
+        "source": "daarideepa:demo",
+        "filtersByLabel": {"config": []},
+        "state": {"groupBy": "config", "filters": {"config": []}, "ranges": {}},
+    }
+    empty_res = load_view_recipe(empty_demo)
+    assert empty_res.filter_result.filtered is None or len(empty_res.filter_result.filtered) == 0
+
+
+
