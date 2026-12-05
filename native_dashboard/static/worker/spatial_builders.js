@@ -202,10 +202,11 @@ function buildTrajectory(state, analysis) {
   const times = new Float32Array(selectedLinks * 2);
   const samples = new Float32Array(selectedLinks * 2);
   const flightStatus = currentFlight?.status;
+  const dimNonFlying = Boolean(flightStatus) && state?.flightSampleMode !== "full";
   let link = 0;
   for (const {seg, from, to, count} of runs) {
     let position = 0, previous = -1;
-    let nonFlying = Boolean(flightStatus);
+    let nonFlying = dimNonFlying;
     const sample = hashSample(seg, state.sampleSeed || 0);
     for (let i = from; i < to; i += 1) {
       if (nonFlying && i > from && flightStatus[i - 1] !== 1) nonFlying = false;
@@ -227,7 +228,7 @@ function buildTrajectory(state, analysis) {
           link += 1;
         }
         previous = i;
-        nonFlying = Boolean(flightStatus);
+        nonFlying = dimNonFlying;
       }
       position += 1;
     }
@@ -813,7 +814,15 @@ function buildSegmentDetail(seg, extra = {}) {
   const tortuosity = data?.segmentTortuosity?.[seg] ?? NaN;
   const orientationR = data?.segmentOrientationR?.[seg] ?? NaN;
   const movementR = (activeSegmentMovementR || data?.segmentMovementR)?.[seg] ?? NaN;
-  const flightFraction = currentFlight ? currentFlight.fractions[seg] : (data?.segmentFlightFraction?.[seg] ?? NaN);
+  const flight = currentFlight?.trialBouts
+    ? currentFlight
+    : (typeof selectFlight === "function" && data?.flightStatus ? (currentFlight = selectFlight({})) : currentFlight);
+  const flightFraction = flight ? flight.fractions[seg] : (data?.segmentFlightFraction?.[seg] ?? NaN);
+  const flightBouts = flight?.trialBouts ? flight.trialBouts[seg] : NaN;
+  const flightStops = flight?.trialStops ? flight.trialStops[seg] : NaN;
+  const nonFlyingBouts = flight?.trialNonFlyingBouts ? flight.trialNonFlyingBouts[seg] : NaN;
+  const runFlightStops = flight?.runStops ? flight.runStops[seg] : NaN;
+  const runStoppedTrials = flight?.runStoppedTrials ? flight.runStoppedTrials[seg] : NaN;
   const steeringVar = data?.segmentSteeringVar?.[seg] ?? NaN;
   const emptyRig = Boolean(data?.segmentEmptyRig?.[seg]);
   const panel = lastAnalysis?.segmentPanel?.[seg] ?? -1;
@@ -852,6 +861,11 @@ function buildSegmentDetail(seg, extra = {}) {
     orientationR,
     movementR,
     flightFraction,
+    flightBouts,
+    flightStops,
+    nonFlyingBouts,
+    runFlightStops,
+    runStoppedTrials,
     steeringVar,
     altitudeMin,
     altitudeMax,
@@ -926,6 +940,9 @@ function inspectSegment(message) {
     for (let r = starts[seg]; r < ends[seg]; r += 1) {
       if (lastAnalysis.rowKeep[r]) { sampleRow = r; break; }
     }
+  }
+  if (!currentFlight && typeof selectFlight === "function" && data?.flightStatus) {
+    currentFlight = selectFlight({});
   }
   const {detail, summary} = buildSegmentDetail(seg, {
     x: activeX?.[sampleRow] ?? data?.x?.[sampleRow] ?? NaN,

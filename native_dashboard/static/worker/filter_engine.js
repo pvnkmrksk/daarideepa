@@ -265,16 +265,63 @@ function buildAnalysis(state) {
     recordAudit("Steering variance", `At least ${minSteeringVar.toLocaleString()}`);
   }
 
-  if (state.flightOnly && data.flightStatus) {
-    const minimum = minimumFlight(state);
-    for (let seg = 0; seg < ns; seg += 1) {
-      if (!segmentKeep[seg]) continue;
-      const fraction = currentFlight.fractions[seg];
-      if (!(fraction + 1e-7 >= minimum / 100)) dropSegment(seg);
+  const flight = data.flightStatus ? (currentFlight = selectFlight(state)) : null;
+  if (flight) {
+    if (state.flightOnly) {
+      const minimum = minimumFlight(state);
+      const fractions = flight.fractions;
+      for (let seg = 0; seg < ns; seg += 1) {
+        if (!segmentKeep[seg]) continue;
+        if (!(fractions[seg] + 1e-7 >= minimum / 100)) dropSegment(seg);
+      }
+      const thresholdText = flightThreshold(state) === null
+        ? "saved flight state" : `variance > ${state.flightVarianceThreshold} rad²`;
+      const morphParts = [];
+      if (flight.gapFillMs > 0) morphParts.push(`gap ${flight.gapFillMs} ms`);
+      if (flight.minBoutMs > 0) morphParts.push(`min bout ${flight.minBoutMs} ms`);
+      const morphText = morphParts.length ? ` · ${morphParts.join(" / ")}` : "";
+      recordAudit("Flight percent", `At least ${minimum}% flying · ${thresholdText}${morphText}`);
     }
-    const threshold = flightThreshold(state) === null
-      ? "saved flight state" : `variance > ${state.flightVarianceThreshold} rad²`;
-    recordAudit("Flight time", `At least ${minimum}% flying · ${threshold}`);
+
+    const maxTrialStops = nonNegativeIntOrNull(state.maxTrialFlightStops);
+    if (maxTrialStops !== null) {
+      const {trialBouts, trialStops} = flight;
+      for (let seg = 0; seg < ns; seg += 1) {
+        if (!segmentKeep[seg]) continue;
+        if (!(trialBouts[seg] >= 1 && trialStops[seg] <= maxTrialStops)) dropSegment(seg);
+      }
+      recordAudit("Max stops / trial", `At most ${maxTrialStops.toLocaleString()} stop${maxTrialStops === 1 ? "" : "s"} / trial`);
+    }
+
+    const maxBoutStops = nonNegativeIntOrNull(state.maxBoutStops);
+    if (maxBoutStops !== null) {
+      const {trialBouts, trialNonFlyingBouts} = flight;
+      for (let seg = 0; seg < ns; seg += 1) {
+        if (!segmentKeep[seg]) continue;
+        if (!(trialBouts[seg] >= 1 && trialNonFlyingBouts[seg] <= maxBoutStops)) dropSegment(seg);
+      }
+      recordAudit("Max non-flying bouts", `At most ${maxBoutStops.toLocaleString()} non-flying bout${maxBoutStops === 1 ? "" : "s"} / trial`);
+    }
+
+    const maxRunStops = nonNegativeIntOrNull(state.maxRunFlightStops);
+    if (maxRunStops !== null) {
+      const {runTotalBouts, runStops} = flight;
+      for (let seg = 0; seg < ns; seg += 1) {
+        if (!segmentKeep[seg]) continue;
+        if (!(runTotalBouts[seg] >= 1 && runStops[seg] <= maxRunStops)) dropSegment(seg);
+      }
+      recordAudit("Max stops / run", `At most ${maxRunStops.toLocaleString()} stop${maxRunStops === 1 ? "" : "s"} / run`);
+    }
+
+    const maxRunStopped = nonNegativeIntOrNull(state.maxRunStoppedTrials);
+    if (maxRunStopped !== null) {
+      const {runTotalBouts, runStoppedTrials} = flight;
+      for (let seg = 0; seg < ns; seg += 1) {
+        if (!segmentKeep[seg]) continue;
+        if (!(runTotalBouts[seg] >= 1 && runStoppedTrials[seg] <= maxRunStopped)) dropSegment(seg);
+      }
+      recordAudit("Max stopped trials / run", `At most ${maxRunStopped.toLocaleString()} stopped trial${maxRunStopped === 1 ? "" : "s"} / run`);
+    }
   }
 
   const rowKeep = new Uint8Array(totalRows);
@@ -351,6 +398,49 @@ function buildAnalysis(state) {
   }
   const segBounds = {minH: segMinH, maxH: segMaxH, minV: segMinV, maxV: segMaxV};
   if (invalidRows) recordAudit("Valid tracking samples", `${invalidRows.toLocaleString()} non-finite position/time samples excluded`);
+
+  if (state?.flightSampleMode === "mask" && flight?.status) {
+    const flightStatusCol = flight.status;
+    let maskedRows = 0;
+    for (let seg = 0; seg < ns; seg += 1) {
+      if (!segmentKeep[seg]) continue;
+      const start = starts[seg], end = ends[seg];
+      let inMaskedStop = false, segMasked = 0;
+      for (let row = start; row < end; row += 1) {
+        if (flightStatusCol[row] === 1) {
+          if (rowKeep[row]) {
+            dropRow(row, seg);
+            maskedRows += 1;
+            segMasked += 1;
+          }
+          markBreak(row);
+          inMaskedStop = true;
+        } else if (rowKeep[row] && inMaskedStop) {
+          markBreak(row);
+          inMaskedStop = false;
+        }
+      }
+      if (segMasked > 0) {
+        if (!segmentKeep[seg]) {
+          segMinH[seg] = Infinity; segMaxH[seg] = -Infinity;
+          segMinV[seg] = Infinity; segMaxV[seg] = -Infinity;
+        } else {
+          let loH = Infinity, hiH = -Infinity, loV = Infinity, hiV = -Infinity;
+          for (let row = start; row < end; row += 1) {
+            if (!rowKeep[row]) continue;
+            const xv = xCol[row], zv = zCol[row];
+            if (xv < loH) loH = xv;
+            if (xv > hiH) hiH = xv;
+            if (zv < loV) loV = zv;
+            if (zv > hiV) hiV = zv;
+          }
+          segMinH[seg] = loH; segMaxH[seg] = hiH;
+          segMinV[seg] = loV; segMaxV[seg] = hiV;
+        }
+      }
+    }
+    recordAudit("Mask non-flying samples", `${maskedRows.toLocaleString()} non-flying sample${maskedRows === 1 ? "" : "s"} masked`);
+  }
 
   const timeRange = r.time;
   if (timeRange) {

@@ -334,6 +334,11 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
 
   const polarCacheKey = `${state?.angleSource || "orientation"}|${movingOnly}|${walkThreshold}`;
   const polarSegCache = analysis._polarSegCache?.key === polarCacheKey ? analysis._polarSegCache : null;
+  const flight = (typeof currentFlight === "object" && currentFlight?.trialBouts)
+    ? currentFlight
+    : (typeof selectFlight === "function" && data?.flightStatus
+      ? selectFlight(state)
+      : (typeof currentFlight === "object" ? currentFlight : null));
 
   for (let s = 0; s < analysis.visibleSegments.length; s += 1) {
     const seg = analysis.visibleSegments[s];
@@ -398,8 +403,13 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
       speed: data.segmentMedianSpeed?.[seg] ?? NaN,
       tortuosity: data.segmentTortuosity?.[seg] ?? NaN,
     };
-    const flightFraction = (typeof currentFlight === "object" && currentFlight?.fractions)
-      ? currentFlight.fractions[seg] : (data.segmentFlightFraction?.[seg] ?? NaN);
+    const flightFraction = flight?.fractions
+      ? flight.fractions[seg] : (data.segmentFlightFraction?.[seg] ?? NaN);
+    const flightBouts = flight?.trialBouts ? flight.trialBouts[seg] : NaN;
+    const flightStops = flight?.trialStops ? flight.trialStops[seg] : NaN;
+    const nonFlyingBouts = flight?.trialNonFlyingBouts ? flight.trialNonFlyingBouts[seg] : NaN;
+    const runFlightStops = flight?.runStops ? flight.runStops[seg] : NaN;
+    const runStoppedTrials = flight?.runStoppedTrials ? flight.runStoppedTrials[seg] : NaN;
 
     segmentTable.push({
       seg,
@@ -436,6 +446,11 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
       orientationR: data.segmentOrientationR?.[seg] ?? NaN,
       movementR: ((typeof activeSegmentMovementR === "object" && activeSegmentMovementR) || data.segmentMovementR)?.[seg] ?? NaN,
       flightFraction,
+      flightBouts,
+      flightStops,
+      nonFlyingBouts,
+      runFlightStops,
+      runStoppedTrials,
       steeringVar: data.segmentSteeringVar?.[seg] ?? NaN,
       roiOutcome: outcomes[analysis.segmentOutcome?.[seg] || 0],
     });
@@ -451,6 +466,7 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
         speedSum: 0, speedN: 0,
         tortuositySum: 0, tortuosityN: 0,
         flightSum: 0, flightN: 0,
+        flightStopsSum: 0, stoppedTrialsCount: 0, hasFlightStops: false,
         sin: 0, cos: 0, dirWeight: 0,
       };
       animalAgg.set(aKey, agg);
@@ -462,6 +478,11 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
     if (Number.isFinite(m.speed)) { agg.speedSum += m.speed; agg.speedN += 1; }
     if (Number.isFinite(m.tortuosity)) { agg.tortuositySum += m.tortuosity; agg.tortuosityN += 1; }
     if (Number.isFinite(flightFraction)) { agg.flightSum += flightFraction; agg.flightN += 1; }
+    if (Number.isFinite(flightStops) && Number.isFinite(flightBouts)) {
+      agg.flightStopsSum += flightStops;
+      if (flightStops > 0 || flightBouts === 0) agg.stoppedTrialsCount += 1;
+      agg.hasFlightStops = true;
+    }
     if (denom > 0) {
       agg.sin += sinSum; agg.cos += cosSum; agg.dirWeight += denom;
     }
@@ -472,6 +493,7 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
     const r = agg.dirWeight > 0 ? Math.min(1, Math.hypot(agg.sin, agg.cos) / agg.dirWeight) : NaN;
     const cleanR = Number.isFinite(r) ? (r > 1e-12 ? r : 0) : NaN;
     const angle = agg.dirWeight > 0 && r > 1e-12 ? Math.atan2(agg.sin, agg.cos) * radToDeg : NaN;
+    const meanFlightFraction = agg.flightN ? agg.flightSum / agg.flightN : NaN;
     const roiInfo = roiAnimalLookup.get(`${agg.panel}|${agg.animalCode}`);
     animalTable.push({
       panel: agg.panel,
@@ -492,7 +514,10 @@ function buildSummaryTables(analysis, state, roiProduct = null) {
       angle,
       r: cleanR,
       orientationR: cleanR,
-      flightFraction: agg.flightN ? agg.flightSum / agg.flightN : NaN,
+      flightFraction: meanFlightFraction,
+      meanFlightFraction,
+      totalFlightStops: agg.hasFlightStops ? agg.flightStopsSum : NaN,
+      stoppedTrials: agg.hasFlightStops ? agg.stoppedTrialsCount : NaN,
       leftFraction: roiInfo ? roiInfo.leftFraction : NaN,
       rightFraction: roiInfo ? roiInfo.rightFraction : NaN,
       leftResidence: roiInfo ? roiInfo.leftResidence : NaN,
