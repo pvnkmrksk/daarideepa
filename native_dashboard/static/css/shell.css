@@ -496,6 +496,12 @@
     .workspace-kpi {
       max-width: 165px;
     }
+    .sibling-label {
+      max-width: 76px;
+    }
+    .view-rail-track button {
+      padding-inline: 8.5px;
+    }
     #rail-clean-button,
     #copy-plot-button {
       display: none;

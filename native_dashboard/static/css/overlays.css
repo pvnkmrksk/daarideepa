@@ -262,9 +262,15 @@
   }
 
   .tool-palette header b {
-    display: block;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     font-size: 13.5px;
     letter-spacing: -0.015em;
+  }
+
+  .tool-palette header b > .doc-badge {
+    margin-left: 0;
   }
 
   .tool-palette header small {
@@ -577,7 +583,7 @@
     font-weight: 660;
   }
 
-  .doc-popover-body code,
+  .doc-popover-body code:not(pre code),
   .doc-formula {
     padding: 1px 5px;
     border: 1px solid rgba(15, 31, 27, 0.08);
@@ -1201,6 +1207,7 @@
     .guide-search {
       flex-basis: 100%;
       margin-left: 0;
+      order: 3;
     }
     #guide-search-input {
       width: 100%;

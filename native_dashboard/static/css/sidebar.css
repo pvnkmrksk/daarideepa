@@ -324,8 +324,15 @@
     transition: color var(--dur-ui) var(--ease-ui);
   }
 
+  details.control-card > summary > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
   details.control-card > summary .doc-badge {
-    margin-left: 3px;
+    margin-left: 0;
   }
 
   details.control-card > summary::after {

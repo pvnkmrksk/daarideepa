@@ -590,7 +590,7 @@ export function mountInspectorAndSummaryTable(ctx) {
         <article class="statistics-card summary-table-card">
           <div class="summary-table-header">
             <div>
-              <h3>Retained summary table<button type="button" class="doc-badge" data-doc="inference-stats" aria-label="Explain retained summary table and statistical units">ⓘ</button></h3>
+              <h3>Retained summary table<button type="button" class="doc-badge" data-doc="inference-stats" aria-expanded="false" aria-label="Explain retained summary table and statistical units">ⓘ</button></h3>
               <small id="summary-table-count"></small>
             </div>
             <div class="summary-table-controls">

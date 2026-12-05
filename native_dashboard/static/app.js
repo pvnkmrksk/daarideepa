@@ -3260,7 +3260,10 @@ const commandPalette = mountCommandPalette({
   cycleFigurePreset,
   applyFigurePreset: key => applyFigurePreset(key, {announce: true, persist: true}),
   toggleStatsUnit,
-  openFieldGuide: topicOrChapter => inlineDocs?.openGuide(topicOrChapter),
+  openFieldGuide: topicOrChapter => {
+    if (shell.classList.contains("clean-mode")) setCleanMode(false);
+    inlineDocs?.openGuide(topicOrChapter);
+  },
   closeOverlays: () => {
     inlineDocs?.closePopover();
     inlineDocs?.closeGuide();
@@ -3494,6 +3497,7 @@ document.addEventListener("keydown", event => {
   }
   if (lower === "h") {
     event.preventDefault();
+    if (shell.classList.contains("clean-mode")) setCleanMode(false);
     commandPalette.closeCmdk();
     commandPalette.closeShortcuts();
     inlineDocs?.toggleGuide();
