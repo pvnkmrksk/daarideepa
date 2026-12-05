@@ -2,15 +2,99 @@ import {
   NATIVE_PALETTE, NEUTRAL_INDEX, formatCount, formatNumber, quantile,
 } from "../spatial/palette_units.js";
 
-export const INK = "#162420";
-export const MUTED = "#556660";
-export const SUBTLE = "#73847e";
-export const GRID = "rgba(26, 46, 41, .09)";
-export const AXIS_LINE = "#b8c5c0";
+export const INK = "#111e1b";
+export const TITLE_INK = "#111e1b";
+export const LABEL_INK = "#1f302b";
+export const MUTED = "#4a5d57";
+export const SUBTLE = "#5c6f69";
+export const GRID = "rgba(22, 36, 32, 0.065)";
+export const AXIS_LINE = "#3d504b";
 export const PAPER = "#ffffff";
 export const TEAL = "#0b766c";
 export const CORAL = "#d95d3e";
+export const FONT_SANS = "Inter, -apple-system, Helvetica Neue, sans-serif";
+export const MARKER_RIM = "rgba(255,255,255,0.88)";
+export const MARKER_RIM_WIDTH = 0.85;
+export const MARKER_OPACITY = 0.82;
 export const AXIS_NUMBER = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 4});
+
+export function isPublicationMode(renderer) {
+  return Boolean(
+    renderer?.exportMode
+    || renderer?.cleanMode
+    || renderer?.host?.closest?.(".clean-mode")
+    || (typeof document !== "undefined" && (
+      document.documentElement?.classList?.contains("clean-mode")
+      || document.body?.classList?.contains("clean-mode")
+      || document.getElementById?.("app-shell")?.classList?.contains("clean-mode")
+    )),
+  );
+}
+
+export function adaptiveMarkerSize(maxGroupN) {
+  const n = Number(maxGroupN) || 0;
+  return n <= 30 ? 5.6 : (n <= 120 ? 4.4 : 3.3);
+}
+
+export function subplotLetter(index) {
+  const idx = Math.max(0, index | 0);
+  if (idx < 26) return String.fromCharCode(97 + idx);
+  return `${String.fromCharCode(97 + Math.floor(idx / 26) - 1)}${String.fromCharCode(97 + (idx % 26))}`;
+}
+
+export function subplotTagGraphic(index, left, top) {
+  const tag = subplotLetter(index);
+  return {
+    type: "text",
+    left: Math.max(4, Math.round(left)),
+    top: Math.max(2, Math.round(top)),
+    silent: true,
+    z: 20,
+    panelTag: tag,
+    style: {
+      text: tag,
+      fill: TITLE_INK,
+      font: `700 13.5px ${FONT_SANS}`,
+    },
+  };
+}
+
+export function subplotTitleStyle() {
+  return {
+    fontSize: 13,
+    fontWeight: 650,
+    fontFamily: FONT_SANS,
+    color: TITLE_INK,
+  };
+}
+
+export function subplotSubtitleStyle(exportMode = false) {
+  return {
+    fontSize: exportMode ? 11 : 10.5,
+    fontFamily: FONT_SANS,
+    color: SUBTLE,
+  };
+}
+
+export function finalizeLegend(legend, itemNames, publication = false) {
+  if (!publication || !legend) return legend;
+  const names = Array.from(itemNames || [], item => (typeof item === "string" ? item : String(item?.name ?? "")));
+  const itemW = Number(legend.itemWidth) || 12;
+  const itemGap = Number(legend.itemGap) || 12;
+  const charPx = (Number(legend.textStyle?.fontSize) || 11) * 0.58;
+  const estimated = names.reduce((sum, name) => sum + itemW + 6 + name.length * charPx + itemGap, 0);
+  const avail = Number(legend.width) || 600;
+  if (estimated <= avail) {
+    const {
+      pageButtonPosition, pageButtonItemGap, pageIconSize, pageTextStyle, ...rest
+    } = legend;
+    return {
+      ...rest,
+      type: "plain",
+    };
+  }
+  return legend;
+}
 
 export function getECharts() {
   return globalThis.echarts || null;
@@ -109,10 +193,13 @@ export function distributionRange(values, {zeroFloor = true, minFloor = null} = 
     if (dataMin >= 0 && lower < 0) lower = 0;
   }
   const coreUpper = p99 > lower ? p99 : Math.max(dataMax, lower + Math.max(1, Math.abs(lower) * .01));
-  let clipped = 0;
-  for (const value of sorted) if (value > coreUpper) clipped += 1;
   const upperPad = Math.max(1e-6, (coreUpper - lower) * .08);
-  const upper = clipped > 0 ? coreUpper : coreUpper + upperPad;
+  const hasTail = dataMax > coreUpper + upperPad;
+  let clipped = 0;
+  if (hasTail) {
+    for (const value of sorted) if (value > coreUpper) clipped += 1;
+  }
+  const upper = clipped > 0 ? coreUpper : Math.max(coreUpper + upperPad, dataMax + upperPad * 0.25);
   return {
     lower,
     upper,
@@ -122,10 +209,14 @@ export function distributionRange(values, {zeroFloor = true, minFloor = null} = 
   };
 }
 
-export function rangeNote(range, unit = "") {
+export function rangeNote(range, unit = "", publication = false) {
   const parts = [];
   if (unit) parts.push(unit);
-  if (range.clipped) parts.push(`P99 view · ${range.clipped.toLocaleString()} above view · scroll/drag to zoom`);
+  if (publication) {
+    if (range?.clipped) parts.push(`P99 display (+${range.clipped.toLocaleString()} above)`);
+    return parts.join(" · ");
+  }
+  if (range?.clipped) parts.push(`P99 view · ${range.clipped.toLocaleString()} above view · scroll/drag to zoom`);
   else parts.push("scroll or drag bar to zoom Y · double-click resets");
   return parts.join(" · ");
 }
@@ -137,7 +228,7 @@ export function deterministicJitter(index, trial, step, animal, width = 16) {
   return (hash / 4294967295 - .5) * width;
 }
 
-export function densityProfile(sorted, bins = 35) {
+export function densityProfile(sorted, bins = 49) {
   if (!sorted.length) return null;
   const q25 = quantile(sorted, .25), q50 = quantile(sorted, .5), q75 = quantile(sorted, .75);
   const iqr = Math.max(0, q75 - q25);
@@ -241,17 +332,21 @@ export function toolbox(name, zoom = true, {yOnly = false} = {}) {
   };
 }
 
-export function axisBase({suppressBoundaryMax = false} = {}) {
+export function axisBase({suppressBoundaryMax = false, exportMode = false} = {}) {
+  const labelSize = exportMode ? 12.5 : 11.5;
   return {
-    axisLine: {lineStyle: {color: AXIS_LINE}},
-    axisTick: {lineStyle: {color: AXIS_LINE}},
+    axisLine: {show: true, onZero: false, lineStyle: {color: AXIS_LINE, width: 1.15}},
+    axisTick: {show: true, inside: false, length: 4.5, lineStyle: {color: AXIS_LINE, width: 1.1}},
     axisLabel: {
-      color: MUTED, fontSize: 11, hideOverlap: true,
+      color: LABEL_INK,
+      fontFamily: FONT_SANS,
+      fontSize: labelSize,
+      hideOverlap: true,
       ...(suppressBoundaryMax ? {showMaxLabel: false} : {}),
       formatter: value => typeof value === "number" ? AXIS_NUMBER.format(value) : value,
     },
-    splitLine: {lineStyle: {color: GRID, type: "dashed"}},
-    nameTextStyle: {color: MUTED, fontSize: 11},
+    splitLine: {show: true, lineStyle: {color: GRID, width: 1, type: [3, 3]}},
+    nameTextStyle: {color: LABEL_INK, fontFamily: FONT_SANS, fontSize: labelSize, fontWeight: 500},
   };
 }
 
@@ -263,9 +358,10 @@ export function selectedMap(data, visible) {
   return result;
 }
 
-export function verticalSliderZoom(range, index, gridRect) {
+export function verticalSliderZoom(range, index, gridRect, {publication = false} = {}) {
   return {
     type: "slider",
+    show: !publication,
     id: `y-slider-${index}`,
     yAxisIndex: index,
     filterMode: "none",
@@ -353,6 +449,12 @@ export class EChartRenderer {
     this.visibilityObserver.observe(host);
   }
   setAnimalVisibilityChangeHandler(handler) { this.onAnimalVisibilityChange = handler; }
+  setCleanMode(value) {
+    const next = Boolean(value);
+    if (next === Boolean(this.cleanMode)) return;
+    this.cleanMode = next;
+    if (this.data) this.draw(true);
+  }
   setDimNonFlying(value) {
     const next = Boolean(value);
     if (next === this.dimNonFlying) return;
@@ -396,13 +498,14 @@ export class EChartRenderer {
     }
   }
   base(name, zoom = true, options = {}) {
+    const pub = isPublicationMode(this);
     return {
       backgroundColor: PAPER,
       animation: false,
-      textStyle: {fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, ui-sans-serif, sans-serif", color: INK},
+      textStyle: {fontFamily: FONT_SANS, color: INK},
       color: NATIVE_PALETTE,
       aria: {enabled: true},
-      toolbox: this.exportMode ? {show: false} : toolbox(name, zoom, options),
+      toolbox: pub ? {show: false} : toolbox(name, zoom, options),
     };
   }
   draw(preserveZoom = false) {
@@ -538,22 +641,32 @@ export function exportChartSvg(chartRenderer, {width = null, height = null, colu
     const option = chartRenderer.option();
     chartRenderer.host = originalHost;
     option.animation = false;
+    option.backgroundColor = PAPER;
+    option.toolbox = {show: false};
+    if (Array.isArray(option.dataZoom)) {
+      option.dataZoom = option.dataZoom.map(dz => (
+        dz?.type === "slider" ? {...dz, show: false} : dz
+      ));
+    }
     for (const series of option.series || []) {
       series.progressive = 0;
       series.progressiveThreshold = Infinity;
       series.animation = false;
     }
-    svgChart = ECHARTS.init(staging, null, {
+    const isSsr = typeof document === "undefined" || !document?.body;
+    svgChart = ECHARTS.init(isSsr ? null : staging, null, {
       renderer: "svg",
-      ssr: typeof document === "undefined" || !document?.body,
+      ssr: isSsr,
       width: exportW,
       height: exportH,
     });
     svgChart.setOption(option, {notMerge: true, lazyUpdate: false});
     if (typeof svgChart.renderToSVGString === "function") {
-      return svgChart.renderToSVGString();
+      const rendered = svgChart.renderToSVGString();
+      return typeof rendered === "string" ? rendered.trim() : rendered;
     }
-    return staging?.querySelector?.("svg")?.outerHTML || null;
+    const outer = staging?.querySelector?.("svg")?.outerHTML;
+    return typeof outer === "string" ? outer.trim() : null;
   } finally {
     chartRenderer.host = originalHost;
     chartRenderer.data.columns = previousColumns;

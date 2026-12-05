@@ -2,9 +2,12 @@ import {
   escapeHtml, formatCount, formatNumber,
 } from "../spatial/palette_units.js";
 import {
-  EChartRenderer, INK, MUTED, SUBTLE, TEAL, animalColor, axisBase, boxStats,
+  AXIS_LINE, EChartRenderer, FONT_SANS, MARKER_OPACITY, MARKER_RIM, MARKER_RIM_WIDTH,
+  MUTED, TEAL, TITLE_INK, adaptiveMarkerSize, animalColor, axisBase, boxStats,
   compactPanelLabels, densityProfile, deterministicJitter, distributionRange,
-  rangeNote, selectedMap, tooltipBase, truncateLabel, verticalSliderZoom, visibilityKey,
+  finalizeLegend, isPublicationMode, rangeNote, selectedMap, subplotSubtitleStyle,
+  subplotTagGraphic, subplotTitleStyle, tooltipBase, truncateLabel, verticalSliderZoom,
+  visibilityKey,
 } from "./base.js";
 
 function normalizeRoiPayload(data) {
@@ -229,6 +232,8 @@ export class EChartsRoiRenderer extends EChartRenderer {
     const {multiPanel, panelCount, panelNames} = norm;
     const width = Math.max(480, this.host.clientWidth);
     const height = Math.max(520, this.host.clientHeight);
+    const pub = isPublicationMode(this);
+    const exportMode = Boolean(this.exportMode);
     const compact = width < 540;
     const topBand = compact ? 34 : 44;
     const legendReserve = compact ? 28 : 0;
@@ -236,9 +241,10 @@ export class EChartsRoiRenderer extends EChartRenderer {
     const cellH = (height - topBand - legendReserve) / 2;
     const rotateLabels = multiPanel && catCount > 4;
     const labelAngle = rotateLabels ? 22 : 0;
-    const bottomClearance = rotateLabels ? 62 : 42;
+    const bottomClearance = rotateLabels ? (exportMode ? 66 : 62) : (exportMode ? 46 : 42);
     const topClearance = 46;
-    const gridWidth = Math.max(100, cellW - 102);
+    const rightGutter = pub ? 88 : 102;
+    const gridWidth = Math.max(100, cellW - rightGutter);
     const perCatPx = gridWidth / Math.max(2, catCount);
     const maxPanelChars = rotateLabels
       ? 20
@@ -264,7 +270,16 @@ export class EChartsRoiRenderer extends EChartRenderer {
       "Heading error (°)",
     ];
     const firstReachNote = buildFirstReachNote(data, norm);
-    const grid = [], xAxis = [], yAxis = [], titles = [], series = [], dataZoom = [];
+    const visibleAnimalCount = norm.animalNames.filter((_, idx) => this.animalVisibility?.[idx] !== false).length;
+    const totalTimeN = groupStats[2].reduce((sum, st) => sum + (st?.n || 0), 0);
+    const totalErrN = groupStats[3].reduce((sum, st) => sum + (st?.n || 0), 0);
+    const pubSubtitles = [
+      firstReachNote,
+      [visibleAnimalCount ? `n = ${formatCount(visibleAnimalCount)} animals` : "", rangeNote(ranges[1], "s", true)].filter(Boolean).join(" · "),
+      [totalTimeN ? `n = ${formatCount(totalTimeN)}` : "", rangeNote(ranges[2], "s", true)].filter(Boolean).join(" · "),
+      [totalErrN ? `n = ${formatCount(totalErrN)}` : "", "−180° to +180°"].filter(Boolean).join(" · "),
+    ];
+    const grid = [], xAxis = [], yAxis = [], titles = [], series = [], dataZoom = [], graphic = [];
     this._gridRects = [];
     this._defaultYRanges = [];
 
@@ -278,16 +293,21 @@ export class EChartsRoiRenderer extends EChartRenderer {
       };
       grid.push(gridRect);
       this._gridRects.push(gridRect);
+      if (pub) {
+        graphic.push(subplotTagGraphic(index, col * cellW + 18, topBand + row * cellH + 5));
+      }
       this._defaultYRanges.push(ranges[index]);
       const activeRange = zoomState[index]
         ? {lower: zoomState[index].lo, upper: zoomState[index].hi}
         : ranges[index];
-      dataZoom.push(verticalSliderZoom(activeRange, index, gridRect));
+      dataZoom.push(verticalSliderZoom(activeRange, index, gridRect, {publication: pub}));
 
+      const baseX = axisBase({exportMode});
       xAxis.push({
-        gridIndex: index, type: "category", data: categories, ...axisBase(),
+        gridIndex: index, type: "category", data: categories, ...baseX,
+        splitLine: {show: false},
         axisLabel: {
-          ...axisBase().axisLabel,
+          ...baseX.axisLabel,
           rotate: labelAngle,
           interval: 0,
           hideOverlap: catCount > 8,
@@ -295,23 +315,23 @@ export class EChartsRoiRenderer extends EChartRenderer {
         },
       });
       const suppressBoundaryMax = Boolean(ranges[index].clipped || zoomState[index]);
-      const baseY = axisBase({suppressBoundaryMax});
+      const baseY = axisBase({suppressBoundaryMax, exportMode});
       yAxis.push({
         gridIndex: index, type: "value", scale: true, ...baseY,
         ...(index === 0 ? {axisLabel: {...baseY.axisLabel, formatter: value => `${formatNumber(value * 100, 0)}%`}} : {}),
         ...(index === 3 ? {
           min: -180, max: 180,
           ...(zoomState[3] ? {} : {interval: 90}),
-          axisLabel: {...baseY.axisLabel, formatter: value => `${formatNumber(value, 0)}°`},
+          axisLabel: {...baseY.axisLabel, showMinLabel: true, showMaxLabel: true, formatter: value => `${formatNumber(value, 0)}°`},
         } : {}),
       });
       titles.push({
         text: titlesText[index],
-        subtext: index === 0 ? firstReachNote : rangeNote(ranges[index]),
+        subtext: pub ? pubSubtitles[index] : (index === 0 ? firstReachNote : rangeNote(ranges[index], "", false)),
         itemGap: 3,
         left: gridRect.left, top: topBand + row * cellH + 6,
-        textStyle: {fontSize: 13, fontWeight: 680, color: INK},
-        subtextStyle: {fontSize: 10, color: SUBTLE},
+        textStyle: subplotTitleStyle(),
+        subtextStyle: subplotSubtitleStyle(exportMode),
       });
 
       if (multiPanel && panelCount > 1) {
@@ -339,6 +359,19 @@ export class EChartsRoiRenderer extends EChartRenderer {
       }
     }
 
+    const maxTimeGroupN = Math.max(0, ...groupStats[2].map(st => st?.n || 0));
+    const maxErrGroupN = Math.max(0, ...groupStats[3].map(st => st?.n || 0));
+    const timeSymbolSize = adaptiveMarkerSize(maxTimeGroupN);
+    const errSymbolSize = adaptiveMarkerSize(maxErrGroupN);
+    const timeRadius = timeSymbolSize * 0.5;
+    const errRadius = errSymbolSize * 0.5;
+    const pairedDotStyle = color => ({
+      color,
+      borderColor: MARKER_RIM,
+      borderWidth: 0.9,
+      opacity: 0.88,
+    });
+
     for (let animal = 0; animal < (norm.animalNames.length || 0); animal += 1) {
       const name = norm.animalNames[animal], color = animalColor(animal);
       const {pairs, time, error, timeClickable, errorClickable} = animals[animal];
@@ -359,9 +392,10 @@ export class EChartsRoiRenderer extends EChartRenderer {
               reached: pair.rightReached, trials: pair.trials, fraction: true,
             },
           ],
-          symbolSize: multiPanel ? 5 : 6,
-          itemStyle: {color},
-          lineStyle: {color, opacity: .30, width: 1.1},
+          symbol: "circle",
+          symbolSize: 5.8,
+          itemStyle: pairedDotStyle(color),
+          lineStyle: {color, opacity: 0.36, width: 1.15},
         });
         series.push({
           name, type: "line", xAxisIndex: 1, yAxisIndex: 1, clip: true, z: 4,
@@ -377,20 +411,36 @@ export class EChartsRoiRenderer extends EChartRenderer {
               metric: "Residence seconds / trial",
             },
           ],
-          symbolSize: multiPanel ? 5 : 6,
-          itemStyle: {color},
-          lineStyle: {color, opacity: .30, width: 1.1},
+          symbol: "circle",
+          symbolSize: 5.8,
+          itemStyle: pairedDotStyle(color),
+          lineStyle: {color, opacity: 0.36, width: 1.15},
         });
       }
       if (time.length) {
         series.push({
           name, type: "custom", xAxisIndex: 2, yAxisIndex: 2, data: time, encode: {x: 0, y: 1},
           clip: true, z: 4, cursor: timeClickable ? "pointer" : "default",
-          itemStyle: {color, opacity: .48},
+          symbolSize: timeSymbolSize,
+          itemStyle: {
+            color,
+            borderColor: MARKER_RIM,
+            borderWidth: MARKER_RIM_WIDTH,
+            opacity: MARKER_OPACITY,
+          },
           renderItem: (params, api) => {
             const pt = api.coord([api.value(0), api.value(1)]);
             if (params.coordSys && (pt[1] < params.coordSys.y || pt[1] > params.coordSys.y + params.coordSys.height)) return null;
-            return {type: "circle", shape: {cx: pt[0] + api.value(2), cy: pt[1], r: 2.5}, style: {fill: color, opacity: .48}};
+            return {
+              type: "circle",
+              shape: {cx: pt[0] + api.value(2), cy: pt[1], r: timeRadius},
+              style: {
+                fill: color,
+                stroke: MARKER_RIM,
+                lineWidth: MARKER_RIM_WIDTH,
+                opacity: MARKER_OPACITY,
+              },
+            };
           },
         });
       }
@@ -398,11 +448,26 @@ export class EChartsRoiRenderer extends EChartRenderer {
         series.push({
           name, type: "custom", xAxisIndex: 3, yAxisIndex: 3, data: error, encode: {x: 0, y: 1},
           clip: true, z: 4, cursor: errorClickable ? "pointer" : "default",
-          itemStyle: {color, opacity: .34},
+          symbolSize: errSymbolSize,
+          itemStyle: {
+            color,
+            borderColor: MARKER_RIM,
+            borderWidth: MARKER_RIM_WIDTH,
+            opacity: MARKER_OPACITY,
+          },
           renderItem: (params, api) => {
             const pt = api.coord([api.value(0), api.value(1)]);
             if (params.coordSys && (pt[1] < params.coordSys.y || pt[1] > params.coordSys.y + params.coordSys.height)) return null;
-            return {type: "circle", shape: {cx: pt[0] + api.value(2), cy: pt[1], r: 2.1}, style: {fill: color, opacity: .34}};
+            return {
+              type: "circle",
+              shape: {cx: pt[0] + api.value(2), cy: pt[1], r: errRadius},
+              style: {
+                fill: color,
+                stroke: MARKER_RIM,
+                lineWidth: MARKER_RIM_WIDTH,
+                opacity: MARKER_OPACITY,
+              },
+            };
           },
         });
       }
@@ -417,6 +482,7 @@ export class EChartsRoiRenderer extends EChartRenderer {
         series.push({
           type: "custom", xAxisIndex: index, yAxisIndex: index,
           silent: true, clip: true, z: 1,
+          itemStyle: {color: TEAL, opacity: 0.16, borderColor: TEAL, borderWidth: 1.4},
           data: violinStats.map(st => [st.catIndex, st.median]),
           renderItem: (params, api) => {
             const st = violinStats[params.dataIndex];
@@ -434,7 +500,12 @@ export class EChartsRoiRenderer extends EChartRenderer {
             return {
               type: "polygon",
               shape: {points: [...right, ...left]},
-              style: {fill: "rgba(11, 118, 108, .08)", stroke: "rgba(11, 118, 108, .28)", lineWidth: 1},
+              style: {
+                fill: "rgba(11, 118, 108, 0.16)",
+                stroke: "rgba(11, 118, 108, 0.68)",
+                lineWidth: 1.4,
+                lineJoin: "round",
+              },
             };
           },
         });
@@ -443,18 +514,28 @@ export class EChartsRoiRenderer extends EChartRenderer {
       series.push({
         type: "boxplot", xAxisIndex: index, yAxisIndex: index, silent: false, clip: true, z: 2,
         boxWidth: [Math.max(9, boxHalfW * 1.6), Math.max(11, boxHalfW * 2)],
-        itemStyle: {color: "rgba(11, 118, 108, .08)", borderColor: TEAL, borderWidth: 1.3},
+        itemStyle: {color: "rgba(255, 255, 255, 0.86)", borderColor: TEAL, borderWidth: 1.5},
+        ...(index === 3 ? {
+          markLine: {
+            silent: true,
+            symbol: ["none", "none"],
+            animation: false,
+            lineStyle: {color: AXIS_LINE, width: 1.15, type: "dashed", opacity: 0.5},
+            label: {show: false},
+            data: [{yAxis: 0}],
+          },
+        } : {}),
         data: panelStats.map(st => st.n
           ? {value: st.tukeyBox, ...st, panelName: st.label, isPercent: index === 0}
           : {value: [NaN, NaN, NaN, NaN, NaN], n: 0, panelName: st.label}),
       });
 
       const validStats = panelStats.filter(st => st.n > 0);
-      const showInlineMedian = perCatPx >= 66;
+      const showInlineMedian = perCatPx >= 68;
       const formatRoiMed = val => (index === 0 ? `${formatNumber(val * 100, 1)}%`
         : (index === 3 ? `${formatNumber(val, 1)}°` : `${formatNumber(val, 2)}s`));
       series.push({
-        type: "custom", xAxisIndex: index, yAxisIndex: index, silent: showInlineMedian, clip: true, z: 6,
+        type: "custom", xAxisIndex: index, yAxisIndex: index, silent: showInlineMedian, clip: false, z: 6,
         data: validStats.map(st => ({
           value: [st.catIndex, st.median],
           ...st,
@@ -469,7 +550,7 @@ export class EChartsRoiRenderer extends EChartRenderer {
           const bar = {
             type: "line",
             shape: {x1: pt[0] - boxHalfW - 2, y1: pt[1], x2: pt[0] + boxHalfW + 2, y2: pt[1]},
-            style: {stroke: INK, lineWidth: 2.5, lineCap: "round"},
+            style: {stroke: TITLE_INK, lineWidth: 2.6, lineCap: "round"},
           };
           if (!showInlineMedian) return bar;
           const labelY = Math.max(
@@ -489,8 +570,8 @@ export class EChartsRoiRenderer extends EChartRenderer {
                   text: labelText,
                   x: pt[0] + boxHalfW + 6,
                   y: labelY,
-                  fill: INK,
-                  font: "600 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+                  fill: TITLE_INK,
+                  font: `600 ${exportMode ? 10.5 : 10}px ui-monospace, SFMono-Regular, Menlo, monospace`,
                   textAlign: "left",
                   textVerticalAlign: "middle",
                   stroke: "rgba(255,255,255,0.92)",
@@ -503,26 +584,31 @@ export class EChartsRoiRenderer extends EChartRenderer {
       });
     }
 
-    const legend = compact
+    const rightLegendClear = pub ? 16 : 148;
+    const rawLegend = compact
       ? {
         type: "scroll", left: 12, right: 12,
         width: Math.max(120, width - 24),
         bottom: 4, height: 22,
         selected: selectedMap(data, this.animalVisibility),
-        textStyle: {fontSize: 10, color: MUTED}, itemWidth: 12, itemHeight: 7, itemGap: 10,
+        textStyle: {fontSize: exportMode ? 11 : 10.5, fontFamily: FONT_SANS, color: MUTED},
+        itemWidth: 12, itemHeight: 7, itemGap: 10,
       }
       : {
-        type: "scroll", left: 16, right: 148,
-        width: Math.max(120, width - 16 - 148),
+        type: "scroll", left: 16, right: rightLegendClear,
+        width: Math.max(120, width - 16 - rightLegendClear),
         top: 8, height: 24,
         selected: selectedMap(data, this.animalVisibility),
-        textStyle: {fontSize: 10.5, color: MUTED}, itemWidth: 14, itemHeight: 8, itemGap: 12,
+        textStyle: {fontSize: exportMode ? 11.5 : 11, fontFamily: FONT_SANS, color: MUTED},
+        itemWidth: 14, itemHeight: 8, itemGap: 12,
       };
+    const legend = finalizeLegend(rawLegend, norm.animalNames, pub);
 
     return {
       ...this.base("roi-outcomes", true, {yOnly: true}),
       title: titles,
       legend,
+      ...(graphic.length ? {graphic} : {}),
       tooltip: {
         ...tooltipBase(),
         formatter: params => {

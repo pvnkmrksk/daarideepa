@@ -4,8 +4,11 @@ import {
   quantile, significanceStars,
 } from "../spatial/palette_units.js";
 import {
-  AXIS_LINE, CORAL, EChartRenderer, GRID, INK, MUTED, SUBTLE,
-  animalColor, compactPanelLabels, paletteColor, selectedMap, tooltipBase,
+  AXIS_LINE, CORAL, EChartRenderer, FONT_SANS, GRID, LABEL_INK, MARKER_OPACITY,
+  MARKER_RIM, MARKER_RIM_WIDTH, MUTED, SUBTLE, TITLE_INK, animalColor,
+  compactPanelLabels, finalizeLegend, isPublicationMode, paletteColor,
+  selectedMap, subplotSubtitleStyle, subplotTagGraphic, subplotTitleStyle,
+  tooltipBase, truncateLabel,
 } from "./base.js";
 
 function zeroCenteredSectorIndex(angleDeg, bins) {
@@ -103,6 +106,8 @@ export class EChartsPolarRenderer extends EChartRenderer {
   }
   option() {
     const data = this.data;
+    const pub = isPublicationMode(this);
+    const exportMode = Boolean(this.exportMode);
     const count = Math.max(1, data.panelCount);
     const cols = autoColumns(count, data.columns), rows = Math.ceil(count / cols);
     const scale = data.colorScale;
@@ -112,10 +117,10 @@ export class EChartsPolarRenderer extends EChartRenderer {
     const width = Math.max(260, rawHostW - rightReserve);
     const height = Math.max(320, this.host.clientHeight);
     const mode = data.mode || "vectors";
-    const top = compact && mode === "vectors" ? 38 : 56;
-    const bottom = compact && mode === "vectors" ? 32 : 0;
+    const top = pub ? (compact ? 42 : 66) : (compact && mode === "vectors" ? 38 : 56);
+    const bottom = pub ? (compact ? 36 : 22) : (compact && mode === "vectors" ? 32 : 0);
     const cellW = width / cols, cellH = (height - top - bottom) / rows;
-    const polar = [], angleAxis = [], radiusAxis = [], titles = [];
+    const polar = [], angleAxis = [], radiusAxis = [], titles = [], panelTags = [];
     const visibleStats = this._visibleStats(data);
     const activeDirectionalMask = Array.from({length: count}, (_, p) => {
       const ray = this.statistics?.rayleigh?.find(result => result.panel === p);
@@ -126,7 +131,7 @@ export class EChartsPolarRenderer extends EChartRenderer {
     const densityZoom = Number.isFinite(this.densityRadialZoom) ? this.densityRadialZoom : 1;
     const rStep = radialMax / 4;
     const rDigits = rStep >= 0.2 ? 2 : 3;
-    const maxTitleChars = Math.max(16, Math.floor((cellW - 24) / 6.2));
+    const maxTitleChars = Math.max(16, Math.floor((cellW - (pub && count > 1 ? 38 : 24)) / 6.2));
     const shortTitles = compactPanelLabels(
       Array.from({length: count}, (_, p) => data.panelNames?.[p] || "All data"),
       maxTitleChars,
@@ -134,31 +139,52 @@ export class EChartsPolarRenderer extends EChartRenderer {
 
     for (let panel = 0; panel < count; panel += 1) {
       const col = panel % cols, row = Math.floor(panel / cols);
-      const panelRadius = Math.max(36, Math.min(cellW * .38, (cellH - 36) * .41));
+      const panelRadius = exportMode
+        ? Math.max(38, Math.min(cellW * .35, (cellH - 50) * .39))
+        : Math.max(36, Math.min(cellW * .38, (cellH - 36) * .41));
       polar.push({
-        center: [col * cellW + cellW / 2, top + row * cellH + cellH * .54],
+        center: [col * cellW + cellW / 2, top + row * cellH + cellH * (pub ? .56 : .54)],
         radius: panelRadius,
       });
+      if (pub && count > 1) {
+        panelTags.push(subplotTagGraphic(panel, col * cellW + 12, top + row * cellH + 2));
+      }
       angleAxis.push({
-        polarIndex: panel, type: "value", min: -180, max: 180, interval: 90,
+        polarIndex: panel, type: "value", min: -180, max: 180, interval: 45,
         startAngle: -90, clockwise: true,
-        axisLabel: {
-          color: MUTED, fontSize: 10.5, margin: 7,
-          formatter: value => (value === 180 ? "" : `${value}°`),
+        axisTick: {
+          show: true,
+          inside: false,
+          length: 4,
+          lineStyle: {color: AXIS_LINE, width: 1.1},
         },
-        axisLine: {lineStyle: {color: AXIS_LINE}},
-        splitLine: {lineStyle: {color: GRID}},
+        axisLabel: {
+          color: LABEL_INK,
+          fontFamily: FONT_SANS,
+          fontSize: exportMode ? 12 : (compact ? 10 : 11),
+          margin: 7,
+          hideOverlap: true,
+          formatter: value => (value === 180 ? "" : (value === -180 ? "180°" : `${value}°`)),
+        },
+        axisLine: {show: true, lineStyle: {color: AXIS_LINE, width: 1.2}},
+        splitLine: {show: true, lineStyle: {color: GRID, width: 0.9, type: [3, 3]}},
       });
       radiusAxis.push({
         polarIndex: panel, type: "value", min: 0, max: radialMax, interval: rStep,
+        splitNumber: 4,
         axisLabel: {
-          color: SUBTLE, fontSize: 9.5, showMinLabel: false, showMaxLabel: false,
-          margin: 5, align: "left",
+          color: SUBTLE,
+          fontFamily: FONT_SANS,
+          fontSize: exportMode ? 10.5 : 9.5,
+          showMinLabel: false,
+          showMaxLabel: false,
+          margin: 5,
+          align: "left",
           formatter: value => formatResultant(value, rDigits),
         },
         axisLine: {show: false},
         axisTick: {show: false},
-        splitLine: {lineStyle: {color: GRID}},
+        splitLine: {show: true, lineStyle: {color: "rgba(22, 36, 32, 0.08)", width: 0.95, type: [3, 3]}},
       });
       const rayleigh = this.statistics?.rayleigh?.find(result => result.panel === panel);
       const annotation = rayleigh?.n > 0 && rayleigh?.p < .05
@@ -175,9 +201,10 @@ export class EChartsPolarRenderer extends EChartRenderer {
         text: `${panelTitle}${annotation}`,
         subtext: subParts.join(" · "),
         itemGap: 2,
-        left: col * cellW + 14, top: top + row * cellH + 2,
-        textStyle: {fontSize: 12.5, fontWeight: 680, color: INK},
-        subtextStyle: {fontSize: 10, color: SUBTLE},
+        left: col * cellW + (pub && count > 1 ? 28 : 14),
+        top: top + row * cellH + 2,
+        textStyle: subplotTitleStyle(),
+        subtextStyle: subplotSubtitleStyle(exportMode),
       });
     }
 
@@ -219,7 +246,8 @@ export class EChartsPolarRenderer extends EChartRenderer {
       for (const axis of radiusAxis) Object.assign(axis, {
         min: 0, max: scaledMax, interval: scaledMax / 4,
         axisLabel: {
-          color: SUBTLE, fontSize: 9.5, showMinLabel: false, showMaxLabel: false,
+          color: SUBTLE, fontFamily: FONT_SANS, fontSize: exportMode ? 10.5 : 9.5,
+          showMinLabel: false, showMaxLabel: false,
           margin: 5, align: "left",
           formatter: value => `${formatNumber(value, 1)}%`,
         },
@@ -250,19 +278,19 @@ export class EChartsPolarRenderer extends EChartRenderer {
               medianAngle: st.medianAngle, medianR: st.medianR, n: st.n,
               panel: data.panelNames?.[panel] || "All data",
             }],
-            lineStyle: {color: INK, width: 2.6, opacity: .92}, z: 10,
+            lineStyle: {color: TITLE_INK, width: 3.0, opacity: .96}, z: 10,
           });
         }
         if (st && Number.isFinite(st.medianAngle)) {
           series.push({
             name: "Circular median", type: "scatter", coordinateSystem: "polar", polarIndex: panel,
-            symbol: "diamond", symbolSize: 9,
+            symbol: "diamond", symbolSize: 8.5,
             data: [{
               value: [scaledMax * 0.97, st.medianAngle], medianMarker: true,
               medianAngle: st.medianAngle, medianR: st.medianR, n: st.n,
               panel: data.panelNames?.[panel] || "All data",
             }],
-            itemStyle: {color: CORAL, borderColor: "#ffffff", borderWidth: 1.5}, z: 12,
+            itemStyle: {color: CORAL, borderColor: "#ffffff", borderWidth: 1.4}, z: 12,
           });
         }
       }
@@ -287,10 +315,13 @@ export class EChartsPolarRenderer extends EChartRenderer {
           },
         },
         polar, angleAxis, radiusAxis, series,
-        graphic: [{
-          type: "text", left: 14, top: 12, silent: true,
-          style: {text: compact ? truncateLabel(modeCaption, 54) : modeCaption, fill: MUTED, font: "500 10.5px Inter, system-ui, sans-serif"},
-        }],
+        graphic: [
+          {
+            type: "text", left: 14, top: 12, silent: true,
+            style: {text: compact ? truncateLabel(modeCaption, 54) : modeCaption, fill: MUTED, font: `500 ${exportMode ? 11 : 10.5}px ${FONT_SANS}`},
+          },
+          ...panelTags,
+        ],
       };
     }
 
@@ -329,16 +360,21 @@ export class EChartsPolarRenderer extends EChartRenderer {
         type: "lines", coordinateSystem: "polar", polarIndex: panel,
         data: values, polyline: false, silent: !clickable, large: values.length > 2000,
         cursor: clickable ? "pointer" : "default",
-        lineStyle: {color, width: 1.1, opacity: .36},
+        lineStyle: {color, width: 1.35, opacity: 0.58},
         emphasis: {disabled: true}, select: {disabled: true},
       });
       series.push({
         name, type: "scatter", coordinateSystem: "polar", polarIndex: panel,
         data: values.map(item => ({...item, value: item.value})),
-        symbolSize: 4.5,
+        symbolSize: 5.4,
         cursor: clickable ? "pointer" : "default",
-        itemStyle: {color, opacity: .55},
-        emphasis: {scale: 1.8, itemStyle: {opacity: 1}},
+        itemStyle: {
+          color,
+          borderColor: MARKER_RIM,
+          borderWidth: MARKER_RIM_WIDTH,
+          opacity: MARKER_OPACITY,
+        },
+        emphasis: {scale: 1.6, itemStyle: {opacity: 1}},
       });
     }
     for (let animal = 0; animal < (data.animalNames?.length || 0); animal += 1) {
@@ -362,12 +398,12 @@ export class EChartsPolarRenderer extends EChartRenderer {
             medianAngle: st.medianAngle, medianR: st.medianR, n: st.n,
             panel: data.panelNames?.[panel] || "All data",
           }],
-          lineStyle: {color: CORAL, width: 2.2, type: "dashed", opacity: .92},
+          lineStyle: {color: CORAL, width: 2.0, type: "dashed", opacity: .90},
           silent: false, z: 11,
         });
         series.push({
           name: "Circular median", type: "scatter", coordinateSystem: "polar", polarIndex: panel,
-          symbol: "diamond", symbolSize: 9,
+          symbol: "diamond", symbolSize: 8.5,
           data: [{
             value: [medR, st.medianAngle], medianMarker: true,
             medianAngle: st.medianAngle, medianR: st.medianR, n: st.n,
@@ -387,7 +423,7 @@ export class EChartsPolarRenderer extends EChartRenderer {
             medianAngle: st.medianAngle, medianR: st.medianR, n: st.n,
             panel: data.panelNames?.[panel] || "All data",
           }],
-          lineStyle: {color: INK, width: 3.6, opacity: .95},
+          lineStyle: {color: TITLE_INK, width: 3.0, opacity: 0.96},
           silent: false, z: 13,
         });
         series.push({
@@ -397,8 +433,8 @@ export class EChartsPolarRenderer extends EChartRenderer {
             medianAngle: st.medianAngle, medianR: st.medianR, n: st.n,
             panel: data.panelNames?.[panel] || "All data",
           }],
-          symbolSize: 8.5,
-          itemStyle: {color: INK, borderColor: "#ffffff", borderWidth: 1.5},
+          symbolSize: 8.2,
+          itemStyle: {color: TITLE_INK, borderColor: "#ffffff", borderWidth: 1.5},
           z: 14,
         });
       }
@@ -422,7 +458,7 @@ export class EChartsPolarRenderer extends EChartRenderer {
         scale.integer ? String(Math.round(scale.hi)) : formatNumber(scale.hi, 1),
         scale.integer ? String(Math.round(scale.lo)) : formatNumber(scale.lo, 1),
       ],
-      textStyle: {color: MUTED, fontSize: 10},
+      textStyle: {color: LABEL_INK, fontFamily: FONT_SANS, fontSize: exportMode ? 11 : 10},
       formatter: value => (scale.integer ? String(Math.round(value)) : formatNumber(value, 1)),
     }] : undefined;
 
@@ -441,19 +477,25 @@ export class EChartsPolarRenderer extends EChartRenderer {
               ? animalColor(idx) : MUTED,
           },
         })),
-      {name: "Population mean", icon: "roundRect", itemStyle: {color: INK}},
+      {name: "Population mean", icon: "roundRect", itemStyle: {color: TITLE_INK}},
       {name: "Circular median", icon: "diamond", itemStyle: {color: CORAL}},
     ];
 
     const zoomText = radialMax < .999
-      ? `Radial zoom 0–${formatResultant(radialMax, 2)} · double-click resets`
-      : (compact ? `R = 1.0 · black = mean · ◆ = median` : `Outer ring R = 1.00 · wheel to zoom radius · black = mean · coral ◆ = median`);
+      ? (pub
+        ? `Radial range 0–${formatResultant(radialMax, 2)} · black = mean · coral ◆ = median`
+        : `Radial zoom 0–${formatResultant(radialMax, 2)} · double-click resets`)
+      : (compact
+        ? `R = 1.0 · black = mean · ◆ = median`
+        : (pub
+          ? `Outer ring R = 1.00 · black = mean · coral ◆ = median`
+          : `Outer ring R = 1.00 · wheel to zoom radius · black = mean · coral ◆ = median`));
 
     // Dock scrollable legend at the bottom in narrow/Overview panes so pagination
     // never collides with top-right toolbox icons; otherwise pass explicit pixel width
     // so ECharts ScrollableLegendModel never resets right:null over the toolbox.
-    const rightClear = scale ? 156 : 140;
-    const legendConfig = compact
+    const rightClear = pub ? (scale ? 74 : 14) : (scale ? 156 : 140);
+    const rawLegend = compact
       ? {
         type: "scroll", left: 10, right: scale ? 74 : 10,
         width: Math.max(120, rawHostW - 10 - (scale ? 74 : 10)),
@@ -461,7 +503,8 @@ export class EChartsPolarRenderer extends EChartRenderer {
         pageButtonItemGap: 4, pageIconSize: 10,
         data: legendData,
         selected: {...selectedMap(data, this.animalVisibility), "Population mean": true, "Circular median": true},
-        textStyle: {fontSize: 10, color: MUTED}, itemWidth: 9, itemHeight: 9, itemGap: 10,
+        textStyle: {fontSize: exportMode ? 11 : 10, fontFamily: FONT_SANS, color: MUTED},
+        itemWidth: 9, itemHeight: 9, itemGap: 10,
       }
       : {
         type: "scroll", left: 14, right: rightClear,
@@ -470,8 +513,10 @@ export class EChartsPolarRenderer extends EChartRenderer {
         pageButtonPosition: "end", pageIconSize: 10,
         data: legendData,
         selected: {...selectedMap(data, this.animalVisibility), "Population mean": true, "Circular median": true},
-        textStyle: {fontSize: 10.5, color: MUTED}, itemWidth: 10, itemHeight: 10, itemGap: 12,
+        textStyle: {fontSize: exportMode ? 11.5 : 10.5, fontFamily: FONT_SANS, color: MUTED},
+        itemWidth: 10, itemHeight: 10, itemGap: 12,
       };
+    const legendConfig = finalizeLegend(rawLegend, legendData, pub);
 
     return {
       ...this.base("polar-direction", false), title: titles,
@@ -488,18 +533,22 @@ export class EChartsPolarRenderer extends EChartRenderer {
           }
           const trial = Number.isFinite(item.trial)
             ? `<br>Replicate ${formatNumber(item.replicate, 0)} · trial ${formatNumber(item.trial, 0)} · step ${formatNumber(item.step, 0)}` : "";
-          const inspectHint = item.seg !== undefined ? `<br><span style="opacity:.75">Click to inspect trial</span>` : "";
+          const inspectHint = (!pub && item.seg !== undefined) ? `<br><span style="opacity:.75">Click to inspect trial</span>` : "";
           return `<b>${escapeHtml(item.animal)}</b> · ${escapeHtml(item.panel)}${trial}<br>Angle <b>${formatNumber(item.value?.[1], 1)}°</b> · R = <b>${formatResultant(item.trueR ?? item.value?.[0], 2)}</b>${item.clipped ? " (clipped at zoom)" : ""}${inspectHint}`;
         },
       },
       polar, angleAxis, radiusAxis, series, visualMap,
-      graphic: [{
-        type: "text", left: 14, top: compact ? 10 : 34, silent: true,
-        style: {text: zoomText, fill: SUBTLE, font: "500 10px Inter, system-ui, sans-serif"},
-      }, ...(scale?.title ? [{
-        type: "text", right: 20, top: 164, silent: true, rotation: Math.PI / 2,
-        style: {text: scale.title, fill: MUTED, font: "600 10px Inter, system-ui, sans-serif"},
-      }] : [])],
+      graphic: [
+        {
+          type: "text", left: 14, top: compact ? 10 : 34, silent: true,
+          style: {text: zoomText, fill: SUBTLE, font: `500 ${exportMode ? 11 : 10.5}px ${FONT_SANS}`},
+        },
+        ...panelTags,
+        ...(scale?.title ? [{
+          type: "text", right: 20, top: 164, silent: true, rotation: Math.PI / 2,
+          style: {text: scale.title, fill: LABEL_INK, font: `600 ${exportMode ? 11 : 10}px ${FONT_SANS}`},
+        }] : []),
+      ],
     };
   }
 }

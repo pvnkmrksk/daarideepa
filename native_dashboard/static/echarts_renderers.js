@@ -1,12 +1,15 @@
 export {compactLetters} from "./spatial/palette_units.js";
 export {
   EChartRenderer,
+  adaptiveMarkerSize,
   axisBase,
   boxStats,
   densityProfile,
   distributionRange,
   emitSegmentSelection,
   exportChartSvg,
+  isPublicationMode,
+  subplotLetter,
   truncateLabel,
 } from "./charts/base.js";
 export {EChartsPolarRenderer} from "./charts/polar.js";

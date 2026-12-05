@@ -2,9 +2,11 @@ import {
   compactLetters, displayUnits, escapeHtml, formatCount, formatNumber,
 } from "../spatial/palette_units.js";
 import {
-  EChartRenderer, INK, MUTED, SUBTLE, TEAL, animalColor, axisBase, boxStats,
+  EChartRenderer, FONT_SANS, MARKER_OPACITY, MARKER_RIM, MARKER_RIM_WIDTH, MUTED,
+  TEAL, TITLE_INK, adaptiveMarkerSize, animalColor, axisBase, boxStats,
   compactPanelLabels, densityProfile, deterministicJitter, distributionRange,
-  rangeNote, selectedMap, tooltipBase, verticalSliderZoom, visibilityKey,
+  finalizeLegend, isPublicationMode, rangeNote, selectedMap, subplotSubtitleStyle,
+  subplotTagGraphic, subplotTitleStyle, tooltipBase, verticalSliderZoom, visibilityKey,
 } from "./base.js";
 
 function metricScaleFor(key) {
@@ -78,6 +80,8 @@ export class EChartsMetricsRenderer extends EChartRenderer {
     ];
     const width = Math.max(480, this.host.clientWidth);
     const height = Math.max(540, this.host.clientHeight);
+    const pub = isPublicationMode(this);
+    const exportMode = Boolean(this.exportMode);
     const compact = width < 540;
     const topBand = compact ? 34 : 44;
     const legendReserve = compact ? 28 : 0;
@@ -85,9 +89,10 @@ export class EChartsMetricsRenderer extends EChartRenderer {
     const cellH = (height - topBand - legendReserve) / 2;
     const rotateLabels = data.panelCount > 3;
     const labelAngle = rotateLabels ? 22 : 0;
-    const bottomClearance = rotateLabels ? 68 : 48;
+    const bottomClearance = rotateLabels ? (exportMode ? 72 : 68) : (exportMode ? 52 : 48);
     const topClearance = 46;
-    const grid = [], xAxis = [], yAxis = [], titles = [], series = [], dataZoom = [];
+    const rightGutter = pub ? 88 : 102;
+    const grid = [], xAxis = [], yAxis = [], titles = [], series = [], dataZoom = [], graphic = [];
     this._gridRects = [];
     this._defaultYRanges = [];
 
@@ -96,11 +101,14 @@ export class EChartsMetricsRenderer extends EChartRenderer {
       const gridRect = {
         left: col * cellW + 64,
         top: topBand + row * cellH + topClearance,
-        width: Math.max(100, cellW - 102),
+        width: Math.max(100, cellW - rightGutter),
         height: Math.max(92, cellH - topClearance - bottomClearance),
       };
       grid.push(gridRect);
       this._gridRects.push(gridRect);
+      if (pub) {
+        graphic.push(subplotTagGraphic(metricIndex, col * cellW + 18, topBand + row * cellH + 5));
+      }
       if (!this.metricCache.has(key)) {
         this.metricCache.set(key, metricSummary(data, key, this.animalVisibility));
       }
@@ -113,13 +121,16 @@ export class EChartsMetricsRenderer extends EChartRenderer {
         ? 26
         : Math.max(14, Math.min(28, Math.floor(perCatPx / 5.6)));
       const shortLabels = compactPanelLabels(data.panelNames || [], maxLabelChars);
+      const baseX = axisBase({exportMode});
 
       xAxis.push({
-        gridIndex: metricIndex, type: "category", data: data.panelNames, ...axisBase(),
+        gridIndex: metricIndex, type: "category", data: data.panelNames, ...baseX,
+        splitLine: {show: false},
         axisLabel: {
-          ...axisBase().axisLabel,
+          ...baseX.axisLabel,
           rotate: labelAngle,
           margin: 8,
+          lineHeight: exportMode ? 16 : 15,
           hideOverlap: true,
           formatter: (value, index) => {
             const shortName = shortLabels[index] ?? String(value ?? "");
@@ -133,34 +144,38 @@ export class EChartsMetricsRenderer extends EChartRenderer {
       const suppressBoundaryMax = Boolean(range.clipped || zoomState[metricIndex]);
       yAxis.push({
         gridIndex: metricIndex, type: "value", scale: true,
-        ...axisBase({suppressBoundaryMax}),
+        ...axisBase({suppressBoundaryMax, exportMode}),
       });
       this._defaultYRanges.push(range);
       const activeRange = zoomState[metricIndex]
         ? {lower: zoomState[metricIndex].lo, upper: zoomState[metricIndex].hi}
         : range;
-      dataZoom.push(verticalSliderZoom(activeRange, metricIndex, gridRect));
+      dataZoom.push(verticalSliderZoom(activeRange, metricIndex, gridRect, {publication: pub}));
 
       const kwP = metricStatistics?.omnibus?.p;
       const kwText = Number.isFinite(kwP)
-        ? `KW p ${kwP < .001 ? "< 0.001" : formatNumber(kwP, 3)}`
+        ? (kwP < .001 ? "KW p < 0.001" : `KW p = ${kwP.toFixed(3)}`)
         : "";
-      const subParts = [kwText, rangeNote(range, unit)].filter(Boolean);
+      const subParts = [kwText, rangeNote(range, unit, pub)].filter(Boolean);
       titles.push({
         text: baseTitle,
         subtext: subParts.join(" · "),
         itemGap: 3,
         left: gridRect.left, top: topBand + row * cellH + 6,
-        textStyle: {fontSize: 13, fontWeight: 680, color: INK},
-        subtextStyle: {fontSize: 10, color: SUBTLE},
+        textStyle: subplotTitleStyle(),
+        subtextStyle: subplotSubtitleStyle(exportMode),
       });
       const halfWidth = Math.max(12, Math.min(34, gridRect.width / Math.max(2, data.panelCount) * .28));
       const boxHalfW = Math.max(7, Math.min(20, halfWidth * .55));
+      const maxGroupN = Math.max(0, ...stats.map(st => st?.n || 0));
+      const obsSymbolSize = adaptiveMarkerSize(maxGroupN);
+      const obsRadius = obsSymbolSize * 0.5;
 
       series.push({
         type: "custom", xAxisIndex: metricIndex, yAxisIndex: metricIndex,
         data: profiles.map(profile => [profile.panel, profile.median]),
         silent: true, clip: true, z: 1,
+        itemStyle: {color: TEAL, opacity: 0.16, borderColor: TEAL, borderWidth: 1.4},
         renderItem: (params, api) => {
           const profile = profiles[params.dataIndex];
           if (!profile || !params.coordSys) return null;
@@ -177,7 +192,12 @@ export class EChartsMetricsRenderer extends EChartRenderer {
           return {
             type: "polygon",
             shape: {points: [...right, ...left]},
-            style: {fill: "rgba(11, 118, 108, .11)", stroke: "rgba(11, 118, 108, .38)", lineWidth: 1},
+            style: {
+              fill: "rgba(11, 118, 108, 0.16)",
+              stroke: "rgba(11, 118, 108, 0.68)",
+              lineWidth: 1.4,
+              lineJoin: "round",
+            },
           };
         },
       });
@@ -186,11 +206,12 @@ export class EChartsMetricsRenderer extends EChartRenderer {
         type: "boxplot", xAxisIndex: metricIndex, yAxisIndex: metricIndex,
         data: boxes, silent: false, clip: true, z: 3,
         boxWidth: [Math.max(12, boxHalfW * 1.8), Math.max(14, boxHalfW * 2)],
-        itemStyle: {color: "rgba(255, 255, 255, .82)", borderColor: TEAL, borderWidth: 1.4},
+        itemStyle: {color: "rgba(255, 255, 255, 0.88)", borderColor: TEAL, borderWidth: 1.5},
       });
 
       const jitterSpan = Math.min(22, halfWidth * 1.1);
       for (let animal = 0; animal < (data.animalNames?.length || 0); animal += 1) {
+        const color = animalColor(animal);
         const points = [];
         let anyClickable = false;
         for (const {index: i, value} of animalRows[animal]) {
@@ -215,7 +236,13 @@ export class EChartsMetricsRenderer extends EChartRenderer {
             type: "custom", xAxisIndex: metricIndex, yAxisIndex: metricIndex,
             data: points, encode: {x: 0, y: 1}, clip: true, z: 4,
             cursor: anyClickable ? "pointer" : "default",
-            itemStyle: {color: animalColor(animal), opacity: .45},
+            symbolSize: obsSymbolSize,
+            itemStyle: {
+              color,
+              borderColor: MARKER_RIM,
+              borderWidth: MARKER_RIM_WIDTH,
+              opacity: MARKER_OPACITY,
+            },
             renderItem: (params, api) => {
               const point = api.coord([api.value(0), api.value(1)]);
               if (params.coordSys && (point[1] < params.coordSys.y || point[1] > params.coordSys.y + params.coordSys.height)) {
@@ -223,8 +250,13 @@ export class EChartsMetricsRenderer extends EChartRenderer {
               }
               return {
                 type: "circle",
-                shape: {cx: point[0] + api.value(2), cy: point[1], r: 2.3},
-                style: {fill: animalColor(animal), opacity: .45},
+                shape: {cx: point[0] + api.value(2), cy: point[1], r: obsRadius},
+                style: {
+                  fill: color,
+                  stroke: MARKER_RIM,
+                  lineWidth: MARKER_RIM_WIDTH,
+                  opacity: MARKER_OPACITY,
+                },
               };
             },
           });
@@ -235,11 +267,11 @@ export class EChartsMetricsRenderer extends EChartRenderer {
         .map((st, panel) => (st ? {panel, ...st, panelName: data.panelNames?.[panel] || `Panel ${panel + 1}`} : null))
         .filter(Boolean);
       const medianDigits = key === "tortuosity" ? 3 : 1;
-      const showMedianText = data.panelCount <= 6 && perCatPx >= 58;
+      const showMedianText = data.panelCount <= 6 && perCatPx >= 66;
       series.push({
         type: "custom", xAxisIndex: metricIndex, yAxisIndex: metricIndex,
         data: medianEntries.map(entry => ({value: [entry.panel, entry.median], ...entry, metric: baseTitle, unit})),
-        silent: false, clip: true, z: 6,
+        silent: false, clip: false, z: 6,
         renderItem: (params, api) => {
           const entry = medianEntries[params.dataIndex];
           if (!entry || !params.coordSys) return null;
@@ -248,7 +280,7 @@ export class EChartsMetricsRenderer extends EChartRenderer {
           const bar = {
             type: "line",
             shape: {x1: pt[0] - boxHalfW - 2, y1: pt[1], x2: pt[0] + boxHalfW + 2, y2: pt[1]},
-            style: {stroke: INK, lineWidth: 2.6, lineCap: "round"},
+            style: {stroke: TITLE_INK, lineWidth: 2.6, lineCap: "round"},
           };
           if (!showMedianText) return bar;
           return {
@@ -261,8 +293,8 @@ export class EChartsMetricsRenderer extends EChartRenderer {
                   text: formatNumber(entry.median, medianDigits),
                   x: pt[0] + boxHalfW + 6,
                   y: pt[1],
-                  fill: INK,
-                  font: "600 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+                  fill: TITLE_INK,
+                  font: `600 ${exportMode ? 10.5 : 10}px ui-monospace, SFMono-Regular, Menlo, monospace`,
                   textAlign: "left",
                   textVerticalAlign: "middle",
                   stroke: "rgba(255,255,255,0.92)",
@@ -275,30 +307,35 @@ export class EChartsMetricsRenderer extends EChartRenderer {
       });
     });
 
-    const legend = compact
+    const rightLegendClear = pub ? 16 : 148;
+    const rawLegend = compact
       ? {
         type: "scroll", orient: "horizontal", left: 12, right: 12,
         width: Math.max(120, width - 24),
         bottom: 4, height: 22,
         pageButtonPosition: "end", pageIconSize: 10, pageTextStyle: {fontSize: 10, color: MUTED},
         selected: selectedMap(data, this.animalVisibility),
-        textStyle: {fontSize: 10, color: MUTED}, itemWidth: 10, itemHeight: 10, itemGap: 10,
+        textStyle: {fontSize: exportMode ? 11 : 10.5, fontFamily: FONT_SANS, color: MUTED},
+        itemWidth: 10, itemHeight: 10, itemGap: 10,
         tooltip: {show: true},
       }
       : {
-        type: "scroll", orient: "horizontal", left: 16, right: 148,
-        width: Math.max(120, width - 16 - 148),
+        type: "scroll", orient: "horizontal", left: 16, right: rightLegendClear,
+        width: Math.max(120, width - 16 - rightLegendClear),
         top: 8, height: 26,
         pageButtonPosition: "end", pageIconSize: 10, pageTextStyle: {fontSize: 10, color: MUTED},
         selected: selectedMap(data, this.animalVisibility),
-        textStyle: {fontSize: 10.5, color: MUTED}, itemWidth: 11, itemHeight: 11, itemGap: 12,
+        textStyle: {fontSize: exportMode ? 11.5 : 11, fontFamily: FONT_SANS, color: MUTED},
+        itemWidth: 11, itemHeight: 11, itemGap: 12,
         tooltip: {show: true},
       };
+    const legend = finalizeLegend(rawLegend, data.animalNames, pub);
 
     return {
       ...this.base("trial-metrics", true, {yOnly: true}),
       title: titles,
       legend,
+      ...(graphic.length ? {graphic} : {}),
       tooltip: {
         ...tooltipBase(),
         formatter: params => {
