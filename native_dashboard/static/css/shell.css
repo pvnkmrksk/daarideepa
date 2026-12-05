@@ -42,7 +42,7 @@
     }
   }
 
-  /* Top View Rail */
+  /* Translucent Frosted Top View Rail */
   .view-rail {
     position: sticky;
     top: 0;
@@ -56,19 +56,20 @@
     flex-wrap: nowrap;
     gap: 6px;
     padding: 6px 12px;
-    background: rgba(252, 253, 253, 0.96);
-    border-bottom: 1px solid var(--line);
-    box-shadow: 0 1px 6px rgba(16, 38, 33, 0.03);
-    backdrop-filter: blur(12px);
+    background: rgba(255, 255, 255, 0.86);
+    border-bottom: 1px solid var(--hairline);
+    box-shadow: 0 1px 3px rgba(12, 26, 22, 0.03), inset 0 -1px 0 rgba(255, 255, 255, 0.5);
+    backdrop-filter: blur(16px) saturate(1.35);
+    -webkit-backdrop-filter: blur(16px) saturate(1.35);
   }
 
   .rail-menu {
     flex: 0 0 auto;
-    padding: 5px 10px;
+    padding: 4px 10px;
     font-size: 12px;
-    font-weight: 650;
+    font-weight: 640;
     color: var(--ink);
-    border-color: #c8d8d3;
+    border-color: rgba(15, 31, 27, 0.12);
     background: var(--panel);
     box-shadow: var(--shadow-xs);
   }
@@ -90,7 +91,7 @@
     align-items: center;
     gap: 7px;
     padding-right: 10px;
-    border-right: 1px solid var(--line);
+    border-right: 1px solid var(--hairline);
     white-space: nowrap;
     color: var(--ink);
   }
@@ -98,7 +99,7 @@
   .rail-brand b {
     font-size: 13px;
     font-weight: 720;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.022em;
   }
 
   .rail-brand-logo {
@@ -126,6 +127,7 @@
     font-size: 17px;
   }
 
+  /* Recessed Segmented View Rail Track */
   .view-rail-track {
     flex: 0 1 auto;
     min-width: 0;
@@ -133,9 +135,10 @@
     align-items: center;
     gap: 2px;
     padding: 3px;
-    border: 1px solid #dce6e3;
-    border-radius: 10px;
-    background: #edf3f1;
+    border: 1px solid rgba(15, 31, 27, 0.07);
+    border-radius: 9px;
+    background: #e9f0ee;
+    box-shadow: inset 0 1px 2px rgba(12, 26, 22, 0.04);
     overflow-x: auto;
     scrollbar-width: none;
     scroll-snap-type: x mandatory;
@@ -147,35 +150,39 @@
 
   .view-rail-track button {
     flex: 0 0 auto;
-    min-height: 30px;
-    padding: 4px 10px;
+    min-height: 28px;
+    height: 28px;
+    padding: 0 10px;
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: 6.5px;
     background: transparent;
+    box-shadow: none;
     color: var(--muted);
     font-size: 11.5px;
-    font-weight: 620;
+    font-weight: 610;
     white-space: nowrap;
     scroll-snap-align: center;
   }
 
   .view-rail-track button:hover:not(.active) {
     color: var(--ink);
-    background: rgba(255, 255, 255, 0.55);
+    background: rgba(255, 255, 255, 0.56);
+    box-shadow: none;
   }
 
   .view-rail-track button.active {
     color: var(--teal-dark);
-    background: var(--panel);
-    border-color: #bfd5cf;
-    box-shadow: 0 1px 4px rgba(16, 38, 33, 0.07);
+    background: #ffffff;
+    border-color: rgba(15, 31, 27, 0.075);
+    box-shadow: var(--shadow-pill);
+    font-weight: 660;
   }
 
   .rail-divider {
     flex: 0 0 1px;
     align-self: stretch;
     margin: 5px 2px;
-    background: #cedbd7;
+    background: rgba(15, 31, 27, 0.12);
   }
 
   .rail-spacer {
@@ -194,24 +201,28 @@
     flex: 0 0 auto;
     gap: 2px;
     padding: 2px 3px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--hairline);
     border-radius: var(--radius-sm);
-    background: var(--surface);
+    background: rgba(247, 250, 249, 0.9);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
   }
 
   .sibling-stepper button {
-    min-height: 26px;
-    width: 24px;
+    min-height: 25px;
+    height: 25px;
+    width: 23px;
     padding: 0;
     border: 0;
     border-radius: 5px;
     background: transparent;
+    box-shadow: none;
     color: var(--muted);
-    font-size: 11px;
+    font-size: 10.5px;
   }
 
   .sibling-stepper button:hover:not(:disabled) {
     background: var(--panel);
+    box-shadow: var(--shadow-xs);
     color: var(--teal-dark);
   }
 
@@ -236,11 +247,13 @@
     overflow: hidden;
     text-overflow: ellipsis;
     gap: 5px;
-    min-height: 30px;
-    padding: 4px 10px;
-    border: 1px solid var(--line);
+    min-height: 29px;
+    height: 29px;
+    padding: 0 10px;
+    border: 1px solid var(--hairline);
     border-radius: var(--radius-pill);
-    background: var(--surface);
+    background: rgba(247, 250, 249, 0.88);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
     color: var(--muted);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
@@ -277,15 +290,28 @@
   .view-rail .rail-action,
   .source-popover > summary {
     flex: 0 0 auto;
-    min-height: 32px;
-    padding: 5px 10px;
-    border: 1px solid var(--line);
+    min-height: 30px;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid rgba(15, 31, 27, 0.105);
     border-radius: var(--radius-sm);
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #f9fbfa 100%);
+    box-shadow: var(--shadow-xs);
     color: var(--ink-soft);
     font-size: 11.5px;
     font-weight: 620;
     white-space: nowrap;
+    transition:
+      border-color var(--dur-ui) var(--ease-ui),
+      background var(--dur-ui) var(--ease-ui),
+      color var(--dur-ui) var(--ease-ui),
+      box-shadow var(--dur-ui) var(--ease-ui);
+  }
+
+  .source-popover > summary:hover {
+    border-color: var(--line-strong);
+    background: #ffffff;
+    color: var(--teal-dark);
   }
 
   .source-popover {
@@ -345,7 +371,7 @@
     align-items: center;
     gap: 6px;
     max-width: 150px;
-    height: 32px;
+    height: 30px;
     padding: 4px 8px;
     border-radius: var(--radius-sm);
     background: transparent;
@@ -366,8 +392,8 @@
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: #9faaa6;
-    box-shadow: 0 0 0 3px rgba(159, 170, 166, 0.16);
+    background: #9ca9a5;
+    box-shadow: 0 0 0 3px rgba(156, 169, 165, 0.16);
   }
 
   .status-dock.working .status-light {
@@ -406,10 +432,12 @@
     right: 0;
     width: max-content;
     max-width: 360px;
-    padding: 8px 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-    background: var(--panel);
+    padding: 8px 11px;
+    border: 1px solid rgba(15, 31, 27, 0.11);
+    border-radius: 9px;
+    background: var(--glass-popover);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
     color: var(--muted);
     box-shadow: var(--shadow-popover);
     font-size: 11px;
@@ -541,10 +569,12 @@
     max-height: 36px;
     padding: 3px 118px 3px 12px;
     background: #ffffff;
-    border-bottom: 1px solid rgba(20, 35, 31, 0.06);
+    border-bottom: 1px solid rgba(15, 31, 27, 0.06);
     box-shadow: none;
     opacity: 0.36;
-    transition: opacity var(--dur-ui, 140ms) var(--ease-ui, ease), border-color var(--dur-ui, 140ms) var(--ease-ui, ease);
+    transition:
+      opacity var(--dur-ui, 140ms) var(--ease-ui, ease),
+      border-color var(--dur-ui, 140ms) var(--ease-ui, ease);
   }
 
   .clean-mode .view-rail:hover,
@@ -562,6 +592,7 @@
   .clean-mode #download-svg-button {
     display: inline-flex !important;
     min-height: 26px;
+    height: 26px;
     padding: 2px 9px;
     font-size: 11px;
     background: #ffffff;
@@ -602,7 +633,12 @@
   .clean-mode #hud-coord-pills,
   .clean-mode .overview-mode,
   .clean-mode #curtain-state,
-  .clean-mode .tool-palette {
+  .clean-mode .tool-palette,
+  .clean-mode .doc-badge,
+  .clean-mode .doc-popover,
+  .clean-mode #doc-popover,
+  .clean-mode .methods-strip,
+  .clean-mode #guide-modal {
     display: none !important;
   }
 
@@ -655,16 +691,20 @@
     font-weight: 620;
     opacity: 0.42;
     box-shadow: none;
-    transition: opacity var(--dur-ui, 140ms) var(--ease-ui, ease), color var(--dur-ui, 140ms) var(--ease-ui, ease), background-color var(--dur-ui, 140ms) var(--ease-ui, ease), border-color var(--dur-ui, 140ms) var(--ease-ui, ease);
+    transition:
+      opacity var(--dur-ui, 140ms) var(--ease-ui, ease),
+      color var(--dur-ui, 140ms) var(--ease-ui, ease),
+      background-color var(--dur-ui, 140ms) var(--ease-ui, ease),
+      border-color var(--dur-ui, 140ms) var(--ease-ui, ease);
   }
 
   .clean-exit:hover,
   .clean-exit:focus-visible {
     opacity: 1;
     color: #ffffff;
-    background: #134a43;
-    border-color: #0d3a34;
-    box-shadow: 0 4px 14px rgba(15, 38, 34, 0.16);
+    background: var(--teal);
+    border-color: var(--teal-dark);
+    box-shadow: 0 4px 14px rgba(10, 116, 106, 0.22);
   }
 
   .app-shell.clean-mode + .clean-exit {

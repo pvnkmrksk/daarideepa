@@ -1,42 +1,61 @@
 @layer tokens {
   :root {
     color-scheme: light;
-    --ink: #14231f;
-    --ink-soft: #263833;
-    --muted: #50635c;
-    --subtle: #6d8079;
-    --paper: #f1f5f4;
+    --ink: #0f1f1b;
+    --ink-soft: #21342f;
+    --muted: #4d625b;
+    --subtle: #6b7f78;
+
+    --paper: #f4f7f6;
     --panel: #ffffff;
     --surface: #f7faf9;
     --surface-raised: #eef4f2;
-    --line: #d6e1dd;
-    --line-strong: #b7ccc5;
+    --surface-recessed: #e9f0ee;
+
+    --hairline: rgba(15, 31, 27, 0.085);
+    --hairline-strong: rgba(15, 31, 27, 0.15);
+    --line: #d6e2de;
+    --line-strong: #b6ccc5;
+    --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.82);
+
     --teal: #0a746a;
+    --teal-hover: #08655c;
     --teal-dark: #075850;
     --teal-soft: #e6f4f1;
-    --teal-border: #9dc8bf;
+    --teal-tint: #eef7f5;
+    --teal-border: #9bc7be;
+
     --accent: #d45b3e;
     --accent-dark: #ab432a;
     --accent-soft: #fdefeb;
-    --blue: #2e6794;
+    --blue: #2d6693;
     --amber: #d48823;
     --amber-soft: #fff8eb;
     --danger: #b42d32;
     --danger-soft: #fff1f0;
-    --focus-ring: #0e8478;
+    --focus-ring: #0a746a;
+    --focus-halo: 0 0 0 3px rgba(10, 116, 106, 0.15);
+
+    --glass-bg: rgba(255, 255, 255, 0.90);
+    --glass-rail: rgba(255, 255, 255, 0.86);
+    --glass-popover: rgba(255, 255, 255, 0.94);
+    --glass-blur: blur(18px) saturate(1.35);
 
     --radius-xs: 6px;
-    --radius-sm: 8px;
+    --radius-sm: 7px;
     --radius-md: 11px;
     --radius-lg: 14px;
+    --radius-xl: 18px;
     --radius-pill: 999px;
 
-    --shadow-xs: 0 1px 2px rgba(16, 38, 33, 0.04);
-    --shadow-sm: 0 2px 8px rgba(16, 38, 33, 0.05), 0 1px 2px rgba(16, 38, 33, 0.03);
-    --shadow-card: 0 4px 18px rgba(16, 38, 33, 0.048), 0 1px 2px rgba(16, 38, 33, 0.035);
-    --shadow-popover: 0 18px 46px rgba(14, 35, 30, 0.16), 0 2px 8px rgba(14, 35, 30, 0.06);
-    --shadow-modal: 0 26px 72px rgba(10, 28, 24, 0.24), 0 4px 14px rgba(10, 28, 24, 0.08);
+    --shadow-xs: 0 1px 2px rgba(12, 26, 22, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    --shadow-sm: 0 2px 7px rgba(12, 26, 22, 0.055), 0 1px 2px rgba(12, 26, 22, 0.035), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    --shadow-card: 0 1px 2px rgba(12, 26, 22, 0.038), 0 6px 20px rgba(12, 26, 22, 0.044), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --shadow-pill: 0 1px 3px rgba(12, 26, 22, 0.10), 0 1px 1px rgba(12, 26, 22, 0.04);
+    --shadow-popover: 0 18px 48px rgba(10, 28, 24, 0.16), 0 4px 12px rgba(10, 28, 24, 0.06);
+    --shadow-modal: 0 28px 78px rgba(8, 24, 20, 0.24), 0 6px 18px rgba(8, 24, 20, 0.08);
 
+    --control-height: 30px;
     --rail-height: 52px;
     --sidebar-width: 336px;
 

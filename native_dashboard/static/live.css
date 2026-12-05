@@ -1,6 +1,7 @@
 @layer overlays {
   .live-controls[hidden],
-  .sidebar-actions a[hidden] {
+  .sidebar-actions a[hidden],
+  .util-pill[hidden] {
     display: none !important;
   }
 
@@ -41,10 +42,13 @@
     padding: 14px;
     display: grid;
     gap: 10px;
-    background: rgba(255, 255, 255, 0.99);
-    border: 1px solid var(--line-strong);
+    background: var(--glass-popover);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border: 1px solid rgba(15, 31, 27, 0.12);
     border-radius: var(--radius-md);
-    box-shadow: var(--shadow-popover);
+    box-shadow: var(--shadow-popover), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    animation: overlay-popover-enter var(--dur-ui, 140ms) var(--ease-ui, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .connection-form {
@@ -80,10 +84,11 @@
     grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
     gap: 8px 12px;
     margin: 0;
-    padding: 9px 10px;
-    border: 1px solid var(--line);
+    padding: 9px 11px;
+    border: 1px solid var(--hairline);
     border-radius: var(--radius-sm);
     background: var(--surface);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
   }
 
   .run-context dt,
@@ -96,33 +101,43 @@
   .run-context dd {
     margin: 2px 0 0;
     font-size: 11.5px;
-    font-weight: 600;
+    font-weight: 620;
     overflow-wrap: anywhere;
   }
 
   .live-table-scroll {
     overflow: auto;
-    border: 1px solid var(--line);
+    border: 1px solid var(--hairline);
     border-radius: var(--radius-sm);
+    background: var(--panel);
   }
 
   .live-table-scroll table {
     width: 100%;
     border-collapse: collapse;
     font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
   }
 
   .live-table-scroll th,
   .live-table-scroll td {
     text-align: left;
-    padding: 6px 8px;
-    border-bottom: 1px solid #e7efec;
+    padding: 6px 9px;
+    border-bottom: 1px solid rgba(15, 31, 27, 0.065);
   }
 
   .live-table-scroll th {
-    background: var(--surface);
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: rgba(246, 250, 249, 0.92);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     color: var(--muted);
-    font-size: 10.5px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
   }
 
   .live-table-scroll small {
