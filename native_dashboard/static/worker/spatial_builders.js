@@ -954,6 +954,7 @@ function inspectSegment(message) {
     type: "inspect-result",
     kind: "inspectSegment",
     requestId: message.requestId,
+    preserveMinimized: Boolean(message.preserveMinimized),
     seg,
     detail,
     summary,

@@ -375,7 +375,7 @@ export function mountInspectorAndSummaryTable(ctx) {
   // --- Sortable & Filterable Summary Table ---
   function buildTrialRows() {
     const workerRows = lastStatistics?.segmentTable;
-    if (Array.isArray(workerRows) && workerRows.length) {
+    if (Array.isArray(workerRows)) {
       return workerRows.map(row => normalizeTrialDetail(row, row.seg, uiStore)).filter(Boolean);
     }
     const visibleSet = getVisibleSegmentSet?.();
@@ -383,14 +383,14 @@ export function mountInspectorAndSummaryTable(ctx) {
     return catalog.filter(item => {
       if (uiStore.excludedSegments.has(item.seg)) return false;
       if (uiStore.soloSegment != null && item.seg !== uiStore.soloSegment) return false;
-      if (visibleSet && visibleSet.size > 0 && !visibleSet.has(item.seg)) return false;
+      if (visibleSet && !visibleSet.has(item.seg)) return false;
       return true;
     });
   }
 
   function buildAnimalRows(trialRows) {
     const workerAnimals = lastStatistics?.animalTable;
-    if (Array.isArray(workerAnimals) && workerAnimals.length) return workerAnimals;
+    if (Array.isArray(workerAnimals)) return workerAnimals;
     const byAnimal = new Map();
     const degToRad = Math.PI / 180;
     for (const row of trialRows) {

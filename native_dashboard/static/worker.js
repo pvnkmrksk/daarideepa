@@ -65,9 +65,7 @@ function cachedProduct(name, analysis, key, builder) {
 function compute(message) {
   const {state, requestId} = message;
   selectCoordinateFrame(state);
-  currentFlight = state.flightOnly || state.colorBy === "flight" || flightThreshold(state) !== null
-    ? selectFlight(state)
-    : data.flightStatus ? {status: data.flightStatus, fractions: data.segmentFlightFraction} : null;
+  currentFlight = data?.flightStatus ? selectFlight(state) : null;
   const key = analysisKey(state);
   const ringKey = curtainKey(state);
   const layoutKey = panelKey(state);
@@ -92,7 +90,8 @@ function compute(message) {
     ? pooledAnalysis(lastAnalysis) : lastAnalysis;
   const products = {};
   const trajectoryKey = JSON.stringify([state.movingOnly, state.walkThreshold, state.pointBudget,
-    state.sampleSeed, state.colorBy, flightThreshold(state), state.panelColumns,
+    state.sampleSeed, state.colorBy, flightThreshold(state), flightGapFillMs(state),
+    flightMinBoutMs(state), flightSampleMode(state), state.panelColumns,
     state.playbackPercentile, ringKey, activeCoordinateSpace]);
   const polarKey = JSON.stringify([state.angleSource, state.movingOnly, state.walkThreshold,
     state.polarR, state.polarValidMin, state.statsUnit, state.colorBy, state.sampleSeed,
@@ -134,6 +133,7 @@ function compute(message) {
       state.angleSource, state.movingOnly, state.walkThreshold, state.headingMode,
       state.headingBin, state.headingSectors, state.colorBy, state.sampleSeed,
       state.panelColumns, state.playbackPercentile, flightThreshold(state),
+      flightGapFillMs(state), flightMinBoutMs(state), flightSampleMode(state),
     ]), () => buildHeading(state, productAnalysis));
   }
   if (["full", "statistics", "metrics", "background"].includes(scope)) {

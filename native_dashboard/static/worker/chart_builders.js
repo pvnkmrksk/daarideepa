@@ -372,9 +372,10 @@ function buildHeading(state, analysis) {
   const stride = Math.max(1, Math.ceil(totalLinks / 80000));
   const out = {vertices: [], panels: [], colors: [], samples: [], animals: [], trials: [], steps: []};
   const flightStatus = currentFlight?.status;
+  const dimNonFlying = Boolean(flightStatus) && state?.flightSampleMode !== "full";
   for (const seg of analysis.visibleSegments) {
     let position = 0, previous = -1, previousAngle = NaN;
-    let nonFlying = Boolean(flightStatus);
+    let nonFlying = dimNonFlying;
     const sample = hashSample(seg, state.sampleSeed || 0);
     const color = unitColor(seg, state, analysis);
     for (let row = starts[seg]; row < ends[seg]; row += 1) {
@@ -396,7 +397,7 @@ function buildHeading(state, analysis) {
           );
         }
         previous = row; previousAngle = a;
-        nonFlying = Boolean(flightStatus);
+        nonFlying = dimNonFlying;
       }
       position += 1;
     }

@@ -1579,6 +1579,14 @@ function renderProducts(incoming, summary, quiet = false, completedScope = null)
     playback.updatePlaybackLimit(summary.durationSummary);
     if (summary.panelKeys) renderPanelOrder(summary.panelKeys);
     inspectorTable?.renderSummaryTable(products.statistics || null);
+    if (Number.isInteger(uiStore.pinnedSegment) && uiStore.pinnedSegment >= 0 && workerReady && worker) {
+      worker.postMessage({
+        type: "inspectSegment",
+        requestId: ++latestInspectRequest,
+        seg: uiStore.pinnedSegment,
+        preserveMinimized: true,
+      });
+    }
   }
   applyFlightEmphasis(false);
   const preserve = Boolean(sharedView) && (recipeViewportPending || (liveMode ? liveViewFixed : !newDataset));
@@ -1765,7 +1773,11 @@ function handleWorkerMessage(event) {
       clearTransitionSelection();
       return;
     }
-    inspectorTable?.showPinnedTrial(payload, Number.isInteger(message.seg) ? message.seg : null);
+    inspectorTable?.showPinnedTrial(
+      payload,
+      Number.isInteger(message.seg) ? message.seg : null,
+      {preserveMinimized: Boolean(message.preserveMinimized)},
+    );
     return;
   }
   if (message.type === "transition-inspect-result") {
@@ -2925,7 +2937,7 @@ inspectorTable = mountInspectorAndSummaryTable({
   soloAnimalByIndex,
   scheduleDataUpdate,
   renderActiveFilterBar: refreshActiveFilterPills,
-  getVisibleSegmentSet: () => playback.getVisibleSegmentSet(),
+  getVisibleSegmentSet: () => (lastSummary ? playback.getVisibleSegmentSet() : null),
   getDisplayUnits: () => SpatialModule.displayUnits || {
     perData: numberValue("unit-scale", 1),
     name: byId("unit-name")?.value || "cm",
@@ -3778,6 +3790,7 @@ for (const control of document.querySelectorAll("[data-scope]")) {
     }
     if (control.id === "flight-sample-mode") {
       control.value = normalizeFlightSampleMode(control.value);
+      syncFlightDebounceBadge();
       applyFlightEmphasis(true);
       scope = "full";
     }

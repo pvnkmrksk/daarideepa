@@ -624,7 +624,7 @@ function cleanFlightMorphologyPass(
       for (let idx = 1; idx < k - 1; idx += 1) {
         if (rleS[idx] === 1 && rleS[idx - 1] === 2 && rleS[idx + 1] === 2) {
           const gapDur = spanDtFn(dtCol, timeCol, rleA[idx], rleB[idx], start, end);
-          if (gapDur < gapFillSec) {
+          if (gapDur < gapFillSec - 1e-7) {
             rleS[idx] = 2;
             const fillEnd = rleB[idx];
             for (let r = rleA[idx]; r < fillEnd; r += 1) status[r] = 2;
@@ -655,7 +655,7 @@ function cleanFlightMorphologyPass(
 
     // Step 2 — Morphological Opening (erode -> dilate): remove ultra-short status === 2 bouts < minBoutSec
     // when segmentDuration >= minBoutSec, while keeping 100%-flying trials 100% intact.
-    if (minBoutSec > 0 && k >= 2 && segDur >= minBoutSec) {
+    if (minBoutSec > 0 && k >= 2 && segDur >= minBoutSec - 1e-7) {
       let hasNonFlying = false;
       for (let idx = 0; idx < k; idx += 1) {
         if (rleS[idx] === 1) { hasNonFlying = true; break; }
@@ -665,7 +665,7 @@ function cleanFlightMorphologyPass(
         for (let idx = 0; idx < k; idx += 1) {
           if (rleS[idx] === 2) {
             const boutDur = spanDtFn(dtCol, timeCol, rleA[idx], rleB[idx], start, end);
-            if (boutDur < minBoutSec) {
+            if (boutDur < minBoutSec - 1e-7) {
               rleS[idx] = 1;
               const fillEnd = rleB[idx];
               for (let r = rleA[idx]; r < fillEnd; r += 1) status[r] = 1;

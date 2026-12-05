@@ -2151,7 +2151,7 @@ export async function captureSelfContainedReport(ctx) {
     } : null;
 
     // Extract trial & animal rows for interactive sorting/filtering inside offline HTML
-    const trialRows = Array.isArray(products.statistics?.segmentTable) && products.statistics.segmentTable.length
+    const trialRows = Array.isArray(products.statistics?.segmentTable)
       ? products.statistics.segmentTable
       : (uiStore?.segmentCatalog || []).filter(item => {
         if (uiStore?.excludedSegments?.has?.(item.seg)) return false;
