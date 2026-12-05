@@ -168,12 +168,18 @@ function main() {
     /\.flight-morphology-details\s*>\s*summary\s*\{[\s\S]*?white-space:\s*nowrap;/,
     'Internal bout debounce summary stays clean single-line',
   );
+  assert.match(
+    sidebarCss,
+    /\.two-up\s*\{[\s\S]*?align-items:\s*end;/,
+    '.two-up aligns paired input baselines even when one label wraps',
+  );
 
   // 6. Wave-8 (#70) Inline Documentation Components: .doc-badge, .doc-popover, .methods-strip, #guide-modal / .guide-dialog
   assert.match(baseCss, /\.doc-badge\s*\{[\s\S]*?width:\s*17px;[\s\S]*?height:\s*17px;/, '17x17 circular .doc-badge trigger pill');
   assert.match(baseCss, /\.doc-badge\[aria-expanded="true"\]/, '.doc-badge aria-expanded state styled');
 
   const workspaceCss = fs.readFileSync(path.join(CSS_DIR, 'workspace.css'), 'utf8');
+  assert.match(workspaceCss, /\.empty-welcome-card\s*\{[\s\S]*?max-width:\s*660px;/, 'Welcome hero card wide enough for 4 single-row action pills');
   for (const cls of [
     '\\.methods-strip',
     '\\.methods-pill',

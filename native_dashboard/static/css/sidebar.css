@@ -387,11 +387,16 @@
   .two-up {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: end;
     gap: 8px 8px;
   }
 
   .two-up .span-two {
     grid-column: 1 / -1;
+  }
+
+  .two-up > label.check:not(.span-two) {
+    min-height: 30px;
   }
 
   label.check {

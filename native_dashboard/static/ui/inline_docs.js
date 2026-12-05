@@ -23,19 +23,19 @@ export const PYTHON_RECIPE_SNIPPET = [
 
 export const SVG_COORDINATE_SPACE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 118" role="img" aria-label="Arena X/Z ground frame, unwrapped Sensor/Treadmill space, and 3D Altitude Z/Y profile">
   <rect x="2" y="3" width="110" height="112" rx="7" fill="#ffffff" stroke="#d5e2de"/>
-  <text x="57" y="16" text-anchor="middle" font-size="8.5" font-weight="700" fill="#075850" letter-spacing="0.05em">ARENA X / Z</text>
-  <line x1="20" y1="68" x2="94" y2="68" stroke="#9db2ac" stroke-width="1" stroke-dasharray="2.5 2"/>
-  <line x1="57" y1="95" x2="57" y2="28" stroke="#0a746a" stroke-width="1.5"/>
-  <polygon points="57,23 53.5,30 60.5,30" fill="#0a746a"/>
-  <polygon points="97,68 90,64.8 90,71.2" fill="#50635c"/>
-  <text x="57" y="21" text-anchor="middle" font-size="7.5" font-weight="700" fill="#0a746a">0° (+Z)</text>
-  <text x="102" y="70.5" text-anchor="end" font-size="7" font-weight="600" fill="#50635c">+90°</text>
+  <text x="57" y="15.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#075850" letter-spacing="0.05em">ARENA X / Z</text>
+  <line x1="18" y1="68" x2="80" y2="68" stroke="#9db2ac" stroke-width="1" stroke-dasharray="2.5 2"/>
+  <line x1="57" y1="95" x2="57" y2="34" stroke="#0a746a" stroke-width="1.5"/>
+  <polygon points="57,29 53.8,35.5 60.2,35.5" fill="#0a746a"/>
+  <polygon points="84,68 77.5,65 77.5,71" fill="#50635c"/>
+  <text x="57" y="26" text-anchor="middle" font-size="7.5" font-weight="700" fill="#0a746a">0° (+Z)</text>
+  <text x="86" y="70.5" text-anchor="start" font-size="7" font-weight="600" fill="#50635c">+90°</text>
   <text x="31" y="82" text-anchor="middle" font-size="7.5" font-weight="700" fill="#2e6794">L &lt; 0</text>
-  <text x="83" y="82" text-anchor="middle" font-size="7.5" font-weight="700" fill="#d45b3e">R &gt; 0</text>
-  <path d="M57,88 C58,72 65,56 79,38" fill="none" stroke="#d45b3e" stroke-width="1.8" stroke-linecap="round"/>
-  <circle cx="79" cy="38" r="2.4" fill="#d45b3e"/>
-  <path d="M57,52 A16,16 0 0,1 69,57" fill="none" stroke="#0a746a" stroke-width="1.1"/>
-  <text x="68" y="50" font-size="7.5" font-weight="700" fill="#0a746a">+θ</text>
+  <text x="80" y="82" text-anchor="middle" font-size="7.5" font-weight="700" fill="#d45b3e">R &gt; 0</text>
+  <path d="M57,88 C58,73 64,58 76,42" fill="none" stroke="#d45b3e" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="76" cy="42" r="2.4" fill="#d45b3e"/>
+  <path d="M57,54 A14,14 0 0,1 68,58" fill="none" stroke="#0a746a" stroke-width="1.1"/>
+  <text x="67" y="51.5" font-size="7.5" font-weight="700" fill="#0a746a">+θ</text>
   <text x="57" y="108" text-anchor="middle" font-size="7.5" fill="#50635c">Unity ground</text>
 
   <rect x="117" y="3" width="110" height="112" rx="7" fill="#ffffff" stroke="#d5e2de"/>
@@ -135,8 +135,8 @@ export const SVG_TARGETS_ROI = `<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 
 export const SVG_MIRROR_POOLING = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 100" role="img" aria-label="Counterbalanced mirror reflection X' = 2c - X and theta' = -theta across mirror line x = c">
   <rect x="2" y="2" width="340" height="96" rx="8" fill="#ffffff" stroke="#d5e2de"/>
-  <line x1="172" y1="12" x2="172" y2="88" stroke="#0a746a" stroke-width="1.4" stroke-dasharray="4 3"/>
-  <text x="172" y="11" text-anchor="middle" font-size="7.5" font-weight="700" fill="#075850">Mirror axis x = c</text>
+  <line x1="172" y1="15" x2="172" y2="88" stroke="#0a746a" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <text x="172" y="11.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#075850">Mirror axis x = c</text>
   <circle cx="96" cy="34" r="9" fill="#eef4f9" stroke="#2e6794" stroke-width="1.3"/>
   <text x="96" y="37" text-anchor="middle" font-size="7.5" font-weight="700" fill="#2e6794">−X</text>
   <path d="M136,80 C132,62 118,50 103,41" fill="none" stroke="#2e6794" stroke-width="1.8" stroke-linecap="round"/>
@@ -623,6 +623,7 @@ export function installInlineDocs({
   let activeTopicId = null;
   let activeChapterId = GUIDE_CHAPTERS[0].id;
   let guideRendered = false;
+  let suppressScrollSpyUntil = 0;
 
   const popKicker = popover?.querySelector?.(".doc-popover-kicker") || byId("doc-popover-kicker");
   const popClose = popover?.querySelector?.(".doc-popover-close") || byId("doc-popover-close");
@@ -854,9 +855,10 @@ export function installInlineDocs({
           guideSearchInput.value = "";
           applyGuideFilter("");
         }
+        suppressScrollSpyUntil = Date.now() + 450;
         setActiveChapterNav(chId);
         const chapterEl = guideContent.querySelector?.(`[data-chapter-id="${chId}"]`) || byId(`guide-chapter-${chId}`);
-        chapterEl?.scrollIntoView?.({behavior: "smooth", block: "start"});
+        chapterEl?.scrollIntoView?.({behavior: "auto", block: "start"});
       });
     }
 
@@ -890,12 +892,21 @@ export function installInlineDocs({
     });
 
     guideContent.addEventListener?.("scroll", () => {
+      if (Date.now() < suppressScrollSpyUntil) return;
       if (guideSearchInput?.value?.trim()) return;
-      const chapters = guideContent.querySelectorAll?.(".guide-chapter") || [];
+      const chapters = [...(guideContent.querySelectorAll?.(".guide-chapter") || [])].filter(el => !el.hidden);
+      if (!chapters.length) return;
+      const scrollHeight = Number(guideContent.scrollHeight) || 0;
+      const clientHeight = Number(guideContent.clientHeight) || 0;
+      const scrollTop = Number(guideContent.scrollTop) || 0;
+      if (scrollHeight > clientHeight && scrollTop + clientHeight >= scrollHeight - 12) {
+        const lastId = chapters[chapters.length - 1].dataset?.chapterId;
+        if (lastId && lastId !== activeChapterId) setActiveChapterNav(lastId);
+        return;
+      }
       const hostTop = guideContent.getBoundingClientRect?.().top || 0;
-      let current = activeChapterId;
+      let current = chapters[0].dataset?.chapterId || activeChapterId;
       for (const chEl of chapters) {
-        if (chEl.hidden) continue;
         const rect = chEl.getBoundingClientRect?.();
         if (rect && rect.top - hostTop <= 96) {
           current = chEl.dataset?.chapterId || current;
@@ -964,9 +975,11 @@ export function installInlineDocs({
       }
     }
 
+    suppressScrollSpyUntil = Date.now() + 450;
     setActiveChapterNav(chapterToSelect);
 
     const finishFocus = () => {
+      suppressScrollSpyUntil = Date.now() + 450;
       if (scrollTargetEl) {
         scrollTargetEl.scrollIntoView?.({behavior: "auto", block: "start"});
         scrollTargetEl.classList?.add?.("is-highlighted");

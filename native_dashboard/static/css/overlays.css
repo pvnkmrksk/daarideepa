@@ -932,6 +932,7 @@
     gap: 12px;
     padding-bottom: 18px;
     border-bottom: 1px solid rgba(15, 31, 27, 0.075);
+    scroll-margin-top: 16px;
   }
 
   .guide-chapter:last-of-type {
@@ -969,6 +970,7 @@
     display: flex;
     flex-direction: column;
     gap: 9px;
+    scroll-margin-top: 16px;
     transition: border-color var(--dur-ui) var(--ease-ui), box-shadow var(--dur-ui) var(--ease-ui);
   }
 

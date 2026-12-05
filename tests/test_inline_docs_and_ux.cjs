@@ -536,6 +536,13 @@ async function main() {
     const highlightedSec = guideContent.querySelector('#guide-topic-flight-morphology');
     assert.equal(highlightedSec._scrolledIntoView, true);
 
+    // Clicking "7. Exports & Python" keeps chapter 7 active even if a scroll event fires immediately
+    const exportsNavBtn = guideNav.querySelector('.guide-nav-item[data-chapter="exports"]');
+    assert.ok(exportsNavBtn, 'Exports & Python nav button exists');
+    exportsNavBtn.click();
+    guideContent.dispatchEvent({type: 'scroll'});
+    assert.equal(exportsNavBtn.classList.contains('active'), true, 'Chapter 7 nav stays active across programmatic scroll');
+
     // Live search filtering inside #guide-modal
     guideSearchInput.value = 'Clopper–Pearson';
     guideSearchInput.dispatchEvent({type: 'input'});
