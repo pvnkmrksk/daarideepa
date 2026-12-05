@@ -15,6 +15,7 @@ import {
 } from "/static/ui/url_recipe.js";
 import {mountSourceBrowser} from "/static/ui/source_browser.js";
 import {mountCommandPalette} from "/static/ui/command_palette.js";
+import {installInlineDocs} from "/static/ui/inline_docs.js";
 import {
   bindSidebarTabs, createAdaptiveRangeControl, populateCategoryChecklists,
   renderActiveFilterBar, renderAnimalToggles, renderDatasetSummary,
@@ -1507,6 +1508,7 @@ function renderStatistics(data) {
 function renderChoiceSummary(roi) {
   const host = byId("roi-choice-summary");
   if (!host) return;
+  const wasMethodsOpen = Boolean(host.querySelector?.(".methods-strip")?.open);
   const choices = roi.choice || [];
   const pct = value => Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "—";
   host.innerHTML = `<div class="choice-summary-grid">${choices.map(item => `
@@ -1516,7 +1518,19 @@ function renderChoiceSummary(roi) {
       <p>Right fraction <b>${pct(item.rightFraction)}</b> · exact 95% CI ${pct(item.ciLow)}–${pct(item.ciHigh)}</p>
       <p>Two-sided binomial p <b>${formatP(item.pValue)}</b> · expected right ${pct(item.nullProbability)} · Holm p ${formatP(item.adjustedP)}</p>
       <small>Ever reached: left ${formatCount(item.leftReached)} · right ${formatCount(item.rightReached)} · both ${formatCount(item.bothReached)}${item.noTargets ? ` · ${formatCount(item.noTargets)} without target metadata` : ""}</small>
-    </article>`).join("")}</div><p class="choice-summary-note">${escapeHtml(roi.choiceMethod || "First observed target entry per file × trial × step. Neither and simultaneous first reaches are excluded from the binomial test.")} </p>`;
+    </article>`).join("")}</div>
+    <details class="methods-strip"${wasMethodsOpen ? " open" : ""}>
+      <summary>
+        <span class="methods-pill">Methods</span>
+        <span class="methods-headline">Continuous chord–circle ROI entry · exact 95% Clopper–Pearson CI · Holm-adjusted two-sided binomial p</span>
+        <span class="methods-expand-hint">Details</span>
+      </summary>
+      <div class="methods-grid">
+        <div class="methods-item"><b>Segment &amp; denominator</b><p>Each replicate is a unique <code>SourceFile + Trial + Step</code> segment. Choice fractions use quality- and curtain-filtered trials before reached-only or tail-trim masks.</p></div>
+        <div class="methods-item"><b>Continuous chord span</b><p>Analytic line-segment/circle intersection detects exact sub-frame first L/R entries and integrates per-sample <code>rowDt</code> residence seconds.</p></div>
+        <div class="methods-item"><b>Exact binomial &amp; CI</b><p>Two-sided exact binomial test of <code>R / (L + R)</code> against expected right fraction (ties &amp; unreached excluded), exact 95% Clopper–Pearson CI, and Holm adjustment across panels.</p></div>
+      </div>
+    </details>`;
   byId("download-choice-button").disabled = !choices.length;
 }
 
@@ -2961,6 +2975,7 @@ function setCurtainPalette(open) {
   byId("curtain-toggle").setAttribute("aria-expanded", String(open));
   if (open) {
     byId("source-popover").open = false;
+    inlineDocs?.closePopover?.();
     for (const details of document.querySelectorAll(".context-settings[open]")) details.open = false;
     renderRingControls();
   }
@@ -2974,6 +2989,8 @@ function setCleanMode(enabled) {
   if (next) {
     if (byId("source-popover")) byId("source-popover").open = false;
     setCurtainPalette(false);
+    inlineDocs?.closePopover?.();
+    inlineDocs?.closeGuide?.();
     for (const details of document.querySelectorAll(".context-settings[open]")) details.open = false;
   }
   byId("clean-button").textContent = next ? "Full view" : "Clean view";
@@ -3160,6 +3177,51 @@ function toggleStatsUnit() {
   );
 }
 
+let inlineDocs = null;
+
+function focusWorkspaceControl(spec = {}) {
+  if (shell.classList.contains("clean-mode")) setCleanMode(false);
+  if (spec.openCurtain) {
+    setCurtainPalette(true);
+  }
+  if (spec.sidebarTab) {
+    if (shell.classList.contains("controls-collapsed")) toggleSidebar();
+    setSidebarTab(byId, spec.sidebarTab, true);
+  }
+  let card = spec.cardId ? byId(spec.cardId) : null;
+  if (card?.hidden && spec.fallbackCardId) {
+    card = byId(spec.fallbackCardId);
+    showTransientToast(
+      "Flight controls auto-appear on flight recordings",
+      "Highlighted MATREX rig & quality gates in the active dataset.",
+    );
+  }
+  const ctrl = spec.controlId ? byId(spec.controlId) : null;
+  if (card?.tagName === "DETAILS" && !card.hidden) card.open = true;
+  const parentDetails = ctrl?.closest?.("details.control-card");
+  if (parentDetails && !parentDetails.hidden) parentDetails.open = true;
+  const morphDetails = ctrl?.closest?.("details.flight-morphology-details");
+  if (morphDetails && !morphDetails.hidden) morphDetails.open = true;
+
+  const highlightEl = (ctrl && !ctrl.closest?.("[hidden]")) ? (ctrl.closest?.("label") || ctrl) : (card || ctrl);
+  if (highlightEl) {
+    requestAnimationFrame(() => {
+      highlightEl.scrollIntoView?.({behavior: "smooth", block: "center"});
+      if (ctrl && !ctrl.disabled && !ctrl.closest?.("[hidden]")) ctrl.focus?.({preventScroll: true});
+      const prevShadow = highlightEl.style.boxShadow;
+      const prevRadius = highlightEl.style.borderRadius;
+      highlightEl.dataset.docHighlight = "true";
+      highlightEl.style.borderRadius = prevRadius || "7px";
+      highlightEl.style.boxShadow = "0 0 0 2px #0a746a, 0 0 0 6px rgba(10, 116, 106, 0.18)";
+      setTimeout(() => {
+        delete highlightEl.dataset.docHighlight;
+        highlightEl.style.boxShadow = prevShadow;
+        highlightEl.style.borderRadius = prevRadius;
+      }, 1500);
+    });
+  }
+}
+
 const commandPalette = mountCommandPalette({
   byId,
   uiStore,
@@ -3198,6 +3260,18 @@ const commandPalette = mountCommandPalette({
   cycleFigurePreset,
   applyFigurePreset: key => applyFigurePreset(key, {announce: true, persist: true}),
   toggleStatsUnit,
+  openFieldGuide: topicOrChapter => inlineDocs?.openGuide(topicOrChapter),
+  closeOverlays: () => {
+    inlineDocs?.closePopover();
+    inlineDocs?.closeGuide();
+  },
+});
+
+inlineDocs = installInlineDocs({
+  byId,
+  openWorkspace: view => setDashboardView(view),
+  focusControl: focusWorkspaceControl,
+  showToast: (title, detail) => showTransientToast(title, detail),
 });
 
 // Wire top-level UI events
@@ -3300,6 +3374,8 @@ document.addEventListener("keydown", event => {
   const typingTarget = event.target?.closest?.('input, select, textarea, [contenteditable="true"], [contenteditable=""]');
 
   if (event.key === "Escape") {
+    if (inlineDocs?.isPopoverOpen()) { event.preventDefault(); inlineDocs.closePopover({restoreFocus: true}); return; }
+    if (inlineDocs?.isGuideOpen()) { event.preventDefault(); inlineDocs.closeGuide(); return; }
     if (commandPalette.isCmdkOpen()) { event.preventDefault(); commandPalette.closeCmdk(); return; }
     if (commandPalette.isShortcutsOpen()) { event.preventDefault(); commandPalette.closeShortcuts(); return; }
     if (byId("source-popover")?.open) { event.preventDefault(); byId("source-popover").open = false; return; }
@@ -3416,6 +3492,13 @@ document.addEventListener("keydown", event => {
     toggleSidebar();
     return;
   }
+  if (lower === "h") {
+    event.preventDefault();
+    commandPalette.closeCmdk();
+    commandPalette.closeShortcuts();
+    inlineDocs?.toggleGuide();
+    return;
+  }
   if (event.key >= "1" && event.key <= "7") {
     const targets = ["trajectory", "roi", "windows", "heading", "metrics", "statistics", "diagnostics"];
     const chosen = targets[Number(event.key) - 1];
@@ -3514,6 +3597,7 @@ for (const details of document.querySelectorAll(".context-settings")) {
   details.addEventListener("toggle", () => {
     if (!details.open) return;
     setCurtainPalette(false);
+    inlineDocs?.closePopover?.();
     for (const other of document.querySelectorAll(".context-settings[open]")) {
       if (other !== details) other.open = false;
     }
@@ -3523,6 +3607,7 @@ for (const details of document.querySelectorAll(".context-settings")) {
 byId("source-popover").addEventListener("toggle", () => {
   if (!byId("source-popover").open) return;
   setCurtainPalette(false);
+  inlineDocs?.closePopover?.();
   for (const details of document.querySelectorAll(".context-settings[open]")) details.open = false;
 });
 

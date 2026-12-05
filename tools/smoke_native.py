@@ -129,6 +129,7 @@ try:
         "/static/ui/url_recipe.js",
         "/static/ui/source_browser.js",
         "/static/ui/command_palette.js",
+        "/static/ui/inline_docs.js",
         "/static/ui/controls_sidebar.js",
         "/static/ui/inspector_table.js",
         "/static/ui/playback.js",

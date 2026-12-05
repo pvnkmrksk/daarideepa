@@ -27,11 +27,14 @@
         <div class="sidebar-actions">
           <button class="primary" id="apply-button" type="button" disabled title="Re-run worker analysis now">Update analysis</button>
           <button class="quiet" id="export-button" type="button" disabled title="Download self-contained journal HTML report with figures, tables, and view recipe (Shift+E)">Export native report</button>
-          <a class="quiet" id="live-link" href="/live/">Live telemetry ↗</a>
-          <a class="quiet" id="recorded-link" href="/" hidden>Recorded runs ↗</a>
-          <a class="quiet" href="https://github.com/pvnkmrksk/daarideepa/blob/main/docs/manual.md" target="_blank" rel="noreferrer">Manual ↗</a>
           <button class="sr-only" id="reset-view-button" type="button" tabindex="-1" aria-hidden="true">Reset view</button>
           <button class="sr-only" id="clean-button" type="button" tabindex="-1" aria-hidden="true">Clean view</button>
+        </div>
+        <div class="sidebar-util-row sidebar-util-links">
+          <button type="button" class="util-pill" id="sidebar-guide-button" title="Open interactive Field Guide (H)">Guide <kbd>H</kbd></button>
+          <a class="util-pill" id="live-link" href="/live/">Live ↗</a>
+          <a class="util-pill" id="recorded-link" href="/" hidden>Recorded ↗</a>
+          <a class="util-pill" href="https://github.com/pvnkmrksk/daarideepa/blob/main/docs/manual.md" target="_blank" rel="noreferrer">Docs ↗</a>
         </div>
         <div class="sidebar-tabs" id="sidebar-tabs" role="tablist" aria-label="Control categories">
           <button type="button" role="tab" data-sidebar-tab="subset" class="active" aria-selected="true">Subset &amp; Split</button>
@@ -55,7 +58,7 @@
         </section>
 
         <details class="control-card" open>
-          <summary>Subsets and panels</summary>
+          <summary><span>Subsets and panels<button type="button" class="doc-badge" data-doc="coordinate-space" aria-label="Explain coordinate spaces and panel splits">ⓘ</button></span></summary>
           <div class="control-body two-up">
             <label class="span-two" id="coordinate-space-row">Coordinate space
               <select id="coordinate-space" data-scope="full" title="Choose world X/Z arena coordinates, unwrapped treadmill/ball sensor coordinates, or Z/Y altitude profile.">
@@ -139,7 +142,7 @@
         </details>
 
         <details class="control-card mirror-card">
-          <summary>Mirror pairing</summary>
+          <summary><span>Mirror pairing<button type="button" class="doc-badge" data-doc="mirror-pooling" aria-label="Explain mirror pairing and reflected coordinates">ⓘ</button></span></summary>
           <div class="control-body">
             <p class="control-note">Match values from the current panel split. Every pair uses the same mirror line, so the pooled frame remains scientifically interpretable.</p>
             <div class="mirror-global-controls">
@@ -159,7 +162,7 @@
       <!-- TAB 2: Filters & Gates -->
       <div class="sidebar-tab-panel" data-tab-panel="filters">
         <details class="control-card" id="rig-gates-card" open>
-          <summary>MATREX rig &amp; quality gates</summary>
+          <summary><span>MATREX rig &amp; quality gates<button type="button" class="doc-badge" data-doc="rig-gates" aria-label="Explain atomic segments and MATREX rig quality gates">ⓘ</button></span></summary>
           <div class="control-body two-up">
             <label class="check span-two" id="exclude-empty-rigs-row" title="Automatically exclude unmounted VR arenas or placeholder FlyIDs with zero sensor variance.">
               <input id="exclude-empty-rigs" data-scope="full" type="checkbox" checked>
@@ -177,7 +180,7 @@
         </details>
 
         <details class="control-card flight-card" id="flight-controls" hidden open>
-          <summary>Flight &amp; motivation</summary>
+          <summary><span>Flight &amp; motivation<button type="button" class="doc-badge" data-doc="flight-morphology" aria-label="Explain flight detection and 1-D bout debounce morphology">ⓘ</button></span></summary>
           <div class="control-body two-up">
             <div class="control-subhead span-two"><span>Signal &amp; non-flying intervals</span></div>
             <label title="Rolling 1 s differential wingbeat variance threshold (rad²). Leave blank for auto/saved flight detection.">Flight threshold (rad²)
@@ -230,7 +233,7 @@
         </details>
 
         <details class="control-card" open>
-          <summary>Targets and ROI mask</summary>
+          <summary><span>Targets and ROI mask<button type="button" class="doc-badge" data-doc="targets-roi" aria-label="Explain continuous chord ROI entry and binomial choice tests">ⓘ</button></span></summary>
           <div class="control-body two-up">
             <label class="check" title="Toggle target ROI rings (B)"><input id="roi-show" type="checkbox" checked> Show target rings</label>
             <label>Reach radius<input id="roi-reach" data-scope="full" type="number" min="0.01" step="0.1" value="3"></label>
@@ -242,7 +245,7 @@
         </details>
 
         <details class="control-card" open>
-          <summary>Statistical unit &amp; Polar R</summary>
+          <summary><span>Statistical unit &amp; Polar R<button type="button" class="doc-badge" data-doc="polar-stats" aria-label="Explain statistical units and pre-retention Polar R">ⓘ</button></span></summary>
           <div class="control-body two-up">
             <label class="span-two" title="Toggle Trial vs Animal independent statistical unit (U)">Independent unit
               <select id="stats-unit" data-scope="statistics">
@@ -267,7 +270,7 @@
       <!-- TAB 3: Style & Recipe -->
       <div class="sidebar-tab-panel" data-tab-panel="style">
         <details class="control-card" open>
-          <summary>Units, style &amp; figure size</summary>
+          <summary><span>Units, style &amp; figure size<button type="button" class="doc-badge" data-doc="units-exports" aria-label="Explain physical units, style presets, and publication exports">ⓘ</button></span></summary>
           <div class="control-body two-up">
             <div class="span-two preset-sidebar-block">
               <span class="preset-sidebar-label" title="Cycle figure style presets with key L">Figure style preset <kbd>L</kbd></span>
@@ -334,7 +337,7 @@
         </details>
 
         <details class="control-card" open>
-          <summary>View recipe (JSON)</summary>
+          <summary><span>View recipe (JSON)<button type="button" class="doc-badge" data-doc="view-recipe" aria-label="Explain shareable view recipes and Python load_view_recipe API">ⓘ</button></span></summary>
           <div class="control-body recipe-editor">
             <p class="control-note">A readable record of the source, subsets, analysis gates, labels, ordering, and visual settings.</p>
             <textarea id="recipe-json" rows="9" spellcheck="false" placeholder="Capture the current view or paste a recipe here."></textarea>
@@ -462,7 +465,7 @@
       <div class="filter-pill-bar" id="active-filter-bar" hidden aria-label="Active filters and subsets"></div>
 
       <section class="tool-palette curtain-palette" id="curtain-palette" hidden aria-label="Curtain-ring observer">
-        <header><div><b>Curtain observer</b><small>Drag a centre or edge on Paths, Occupancy, Flow, or Transitions.</small></div><button class="icon-button" id="curtain-close" type="button" aria-label="Close curtain controls">×</button></header>
+        <header><div><b>Curtain observer<button type="button" class="doc-badge" data-doc="curtain-observer" aria-label="Explain shared multi-ring curtain observer">ⓘ</button></b><small>Drag a centre or edge on Paths, Occupancy, Flow, or Transitions.</small></div><button class="icon-button" id="curtain-close" type="button" aria-label="Close curtain controls">×</button></header>
         <div class="palette-grid">
           <label class="check"><input id="ring-enabled" type="checkbox"> Match paths</label>
           <label class="check"><input id="ring-context" type="checkbox" checked> Faint context</label>
@@ -505,7 +508,7 @@
 
           <article class="lens-panel hero-section" id="trajectory-section" data-view="trajectory">
             <div class="section-heading">
-              <div><span class="section-kicker">Spatial paths</span><h2>Trajectory field</h2></div>
+              <div><span class="section-kicker">Spatial paths</span><h2>Trajectory field<button type="button" class="doc-badge" data-doc="curtain-observer" aria-label="Explain spatial trajectory paths and curtain observer">ⓘ</button></h2></div>
               <div class="section-summary" id="trajectory-summary">Load data to begin.</div>
             </div>
             <div class="plot-card spatial-card">
@@ -544,6 +547,7 @@
                     <output id="time-output">all time</output>
                   </div>
                 </div></details>
+                <button type="button" class="doc-badge" data-doc="curtain-observer" aria-label="Explain trajectory paths and curtain ring observer">ⓘ</button>
                 <span class="segment-inspector" id="segment-inspector" title="Click near any path to pin &amp; inspect its trial">Click near a path to inspect its exact segment.</span>
               </div>
               <div class="plot-host large" id="trajectory-plot" aria-label="Trajectory plot">
@@ -556,11 +560,13 @@
                       <button class="primary" id="welcome-sample-btn" type="button">Load sample dataset</button>
                       <button class="primary-outline" id="welcome-browse-btn" type="button">Browse folders…</button>
                       <button class="quiet" id="welcome-cmdk-btn" type="button">Quick switcher <kbd>⌘K</kbd></button>
+                      <button class="quiet" id="welcome-guide-btn" type="button">Field guide <kbd>H</kbd></button>
                     </div>
                     <div class="empty-welcome-shortcuts">
                       <span><kbd>1</kbd>–<kbd>7</kbd> Workspaces</span>
                       <span><kbd>←</kbd><kbd>→</kbd> Layers</span>
                       <span><kbd>F</kbd> Controls</span>
+                      <span><kbd>H</kbd> Field guide</span>
                       <span><kbd>?</kbd> All shortcuts</span>
                     </div>
                   </div>
@@ -575,7 +581,7 @@
 
           <article class="lens-panel" id="occupancy-section" data-view="occupancy">
             <div class="section-heading">
-              <div><span class="section-kicker">Spatial density</span><h2>Occupancy</h2></div>
+              <div><span class="section-kicker">Spatial density</span><h2>Occupancy<button type="button" class="doc-badge" data-doc="occupancy-grid" aria-label="Explain occupancy grid and per-sample rowDt time-weighting">ⓘ</button></h2></div>
             </div>
             <div class="plot-card">
               <div class="lens-toolbar">
@@ -598,6 +604,7 @@
                   <label>Central %<input id="bound-percent" data-scope="spatial" type="number" min="50" max="100" value="98"></label>
                   <label class="check span-two" title="On: the origin is the centre of one cell. Off: the origin is the shared corner of four cells."><input id="grid-center-origin" data-scope="spatial" type="checkbox" checked> Centre a cell on origin</label>
                 </div></details>
+                <button type="button" class="doc-badge" data-doc="occupancy-grid" aria-label="Explain occupancy grid and rowDt time-weighting">ⓘ</button>
               </div>
               <div class="plot-host" id="heatmap-plot" aria-label="Occupancy heatmap"></div>
             </div>
@@ -605,7 +612,7 @@
 
           <article class="lens-panel" id="direction-section" data-view="direction">
             <div class="section-heading">
-              <div><span class="section-kicker">Circular mean by cell</span><h2>Local direction field</h2></div>
+              <div><span class="section-kicker">Circular mean by cell</span><h2>Local direction field<button type="button" class="doc-badge" data-doc="flow-field" aria-label="Explain local circular resultant R and OKLCH direction hue">ⓘ</button></h2></div>
             </div>
             <div class="plot-card">
               <div class="lens-toolbar">
@@ -630,6 +637,7 @@
                   <label title="Display-time multiplier; it does not change the underlying measured direction or velocity.">Playback speed<input id="flow-speed" type="range" min="0.25" max="3" step="0.05" value="1"></label>
                   <label title="Scales angular spread inferred from resultant length R (R near 1 is aligned; R near 0 is diffuse).">Angular spread<input id="flow-variability" type="range" min="0" max="2" step="0.05" value="1"></label>
                 </div></details>
+                <button type="button" class="doc-badge" data-doc="flow-field" aria-label="Explain local circular flow field and OKLCH hue">ⓘ</button>
               </div>
               <div class="plot-host" id="direction-plot" aria-label="Local direction field"></div>
             </div>
@@ -637,7 +645,7 @@
 
           <article class="lens-panel" id="polar-section" data-view="polar">
             <div class="section-heading">
-              <div><span class="section-kicker">Trial resultants</span><h2>Polar direction</h2></div>
+              <div><span class="section-kicker">Trial resultants</span><h2>Polar direction<button type="button" class="doc-badge" data-doc="polar-stats" aria-label="Explain polar resultants, Rayleigh test, and circular permutation inference">ⓘ</button></h2></div>
               <div class="section-summary" id="polar-summary"></div>
             </div>
             <div class="plot-card">
@@ -660,13 +668,14 @@
                   <label>Representation<select id="polar-mode" data-scope="polar"><option value="vectors">Resultant vectors</option><option value="histogram">Resultant histogram</option><option value="density">All-heading density</option></select></label>
                   <small class="span-two">The direction source applies to resultants, the R filter, all-heading density, flow, heading plots, and circular statistics. Click any vector tip to inspect its trial.</small>
                 </div></details>
+                <button type="button" class="doc-badge" data-doc="polar-stats" aria-label="Explain polar resultants and circular tests">ⓘ</button>
               </div>
               <div class="plot-host" id="polar-plot" aria-label="Polar direction plot"></div>
             </div>
           </article>
 
           <article class="lens-panel" id="transitions-section" data-view="transitions">
-            <div class="section-heading"><div><span class="section-kicker">Cell entry outcomes</span><h2>Transition observer</h2></div></div>
+            <div class="section-heading"><div><span class="section-kicker">Cell entry outcomes</span><h2>Transition observer<button type="button" class="doc-badge" data-doc="transitions" aria-label="Explain conditional cell-entry transition probability">ⓘ</button></h2></div></div>
             <div class="plot-card">
               <div class="lens-toolbar">
                 <div class="quick-pills" data-sync-select="transition-outcome" role="group" aria-label="Transition outcome">
@@ -686,6 +695,7 @@
                   <label>Selected path width<input id="transition-path-width" type="range" min="0.4" max="4" step="0.1" value="1.4"></label>
                   <label>Selected path opacity<input id="transition-path-opacity" type="range" min="0.05" max="1" step="0.05" value="0.42"></label>
                 </div></details>
+                <button type="button" class="doc-badge" data-doc="transitions" aria-label="Explain conditional cell-entry transition probability">ⓘ</button>
               </div>
               <div class="plot-host" id="transition-plot" aria-label="Transition probability observer"></div>
             </div>
@@ -695,7 +705,7 @@
 
       <section class="plot-section" id="heading-section">
         <div class="section-heading">
-          <div><span class="section-kicker">Signed angle</span><h2>Heading over local time</h2></div>
+          <div><span class="section-kicker">Signed angle</span><h2>Heading over local time<button type="button" class="doc-badge" data-doc="heading-time" aria-label="Explain seam-split heading traces and animal circular means">ⓘ</button></h2></div>
           <div class="section-actions">
             <div class="quick-pills" data-sync-select="heading-mode" role="group" aria-label="Heading representation">
               <button type="button" data-value="trial" class="active">Trial traces</button>
@@ -714,7 +724,7 @@
 
       <section class="plot-section" id="roi-section">
         <div class="section-heading">
-          <div><span class="section-kicker">Target interaction</span><h2>Target outcomes</h2></div>
+          <div><span class="section-kicker">Target interaction</span><h2>Target outcomes<button type="button" class="doc-badge" data-doc="targets-roi" aria-label="Explain continuous chord ROI entry and Clopper-Pearson binomial tests">ⓘ</button></h2></div>
           <div class="section-summary" id="roi-summary">Target geometry is loaded from the scene configs.</div>
           <div class="section-actions">
             <div class="quick-pills" data-sync-select="stats-unit" role="group" aria-label="Statistical unit">
@@ -729,7 +739,7 @@
       </section>
 
       <section class="plot-section" id="windows-section">
-        <div class="section-heading"><div><span class="section-kicker">Spatial subsets</span><h2>Observation windows</h2></div>
+        <div class="section-heading"><div><span class="section-kicker">Spatial subsets</span><h2>Observation windows<button type="button" class="doc-badge" data-doc="windows" aria-label="Explain paired Window A vs Window B Wilcoxon signed-rank inference">ⓘ</button></h2></div>
           <details class="context-settings"><summary>Edit windows</summary><div class="context-settings-panel window-controls">
             <label class="check span-two"><input id="window-show" type="checkbox"> Show rectangles on Paths</label>
             <b class="span-two">Window A</b>
@@ -744,12 +754,24 @@
             <label>Z maximum<input id="window-b-zmax" data-scope="windows" type="number" step="0.1" value="5"></label>
           </div></details>
         </div>
+        <details class="methods-strip">
+          <summary>
+            <span class="methods-pill">Methods</span>
+            <span class="methods-headline">Within-replicate Window A vs Window B residence, local path &amp; circular direction · paired Wilcoxon signed-rank p</span>
+            <span class="methods-expand-hint">Details</span>
+          </summary>
+          <div class="methods-grid">
+            <div class="methods-item"><b>Exact rowDt residence</b><p>Accumulates per-sample elapsed seconds and continuous step distance strictly inside each axis-aligned rectangle.</p></div>
+            <div class="methods-item"><b>Within-unit pairing</b><p>Pairs Window A and Window B within each replicate (Trial segment or Animal <code>fly@VR</code> mean, shortcut <kbd>U</kbd>).</p></div>
+            <div class="methods-item"><b>Wilcoxon signed-rank</b><p>Two-sided exact conditional sign-permutation p-values for <code>n ≤ 50</code> non-zero pairs; tie- and continuity-corrected normal p for <code>n &gt; 50</code>.</p></div>
+          </div>
+        </details>
         <div class="statistics-workspace" id="windows-content"><div class="analysis-empty">Edit the two spatial windows to compare residence, local path length, and direction.</div></div>
       </section>
 
       <section class="plot-section" id="metrics-section">
         <div class="section-heading">
-          <div><span class="section-kicker">Exact segment summaries</span><h2>Trial metrics</h2></div>
+          <div><span class="section-kicker">Exact segment summaries</span><h2>Trial metrics<button type="button" class="doc-badge" data-doc="trial-metrics" aria-label="Explain pre-retention path, vector displacement, speed, and 2 s tortuosity">ⓘ</button></h2></div>
           <div class="section-actions">
             <div class="quick-pills" data-sync-select="stats-unit" role="group" aria-label="Statistical unit">
               <button type="button" data-value="trial" class="active">Trial unit</button>
@@ -758,11 +780,35 @@
             <div class="legend-note">Distance · displacement · speed · tortuosity<br><span class="distribution-note">p99 display limits · click any dot to inspect trial</span></div>
           </div>
         </div>
+        <details class="methods-strip">
+          <summary>
+            <span class="methods-pill">Methods</span>
+            <span class="methods-headline">Pre-retention cumulative path, break-aware vector displacement, smoothed speed &amp; 2.0 s local tortuosity</span>
+            <span class="methods-expand-hint">Details</span>
+          </summary>
+          <div class="methods-grid">
+            <div class="methods-item"><b>Path vs Net displacement</b><p>Distance sums continuous pre-retention steps; net displacement takes <code>‖∑ Δp‖</code> across continuous poses so teleport resets never inflate displacement.</p></div>
+            <div class="methods-item"><b>2.0 s local tortuosity</b><p>Median <code>path / chord</code> over a frame-rate-independent 2.0 s sliding window (<code>1.0</code> straight; stationary intervals remain <code>NaN</code>).</p></div>
+            <div class="methods-item"><b>Omnibus &amp; compact letters</b><p>Kruskal–Wallis omnibus p-values and Holm-adjusted Mann–Whitney compact letters (shared letters indicate <code>p ≥ 0.05</code>).</p></div>
+          </div>
+        </details>
         <div class="plot-card"><div class="plot-host tall" id="metrics-plot" aria-label="Trial metric distributions"></div></div>
       </section>
 
       <section class="plot-section" id="statistics-section">
-        <div class="section-heading"><div><span class="section-kicker">Worker-side inference &amp; tables</span><h2>Statistics &amp; summary tables</h2></div><div class="legend-note">Kruskal–Wallis · Holm-adjusted pairwise tests · Rayleigh uniformity</div></div>
+        <div class="section-heading"><div><span class="section-kicker">Worker-side inference &amp; tables</span><h2>Statistics &amp; summary tables<button type="button" class="doc-badge" data-doc="inference-stats" aria-label="Explain Kruskal-Wallis, Mann-Whitney, and Holm compact letters">ⓘ</button></h2></div><div class="legend-note">Kruskal–Wallis · Holm-adjusted pairwise tests · Rayleigh uniformity</div></div>
+        <details class="methods-strip">
+          <summary>
+            <span class="methods-pill">Methods</span>
+            <span class="methods-headline">Tie-corrected Kruskal–Wallis · Mann–Whitney + Holm compact letters · Rayleigh Z &amp; 4,999-perm circular tests</span>
+            <span class="methods-expand-hint">Details</span>
+          </summary>
+          <div class="methods-grid">
+            <div class="methods-item"><b>Scalar metrics</b><p>Kruskal–Wallis <code>H(df)</code> omnibus across panels followed by two-sided Mann–Whitney U pairwise tests with Holm step-down adjustment.</p></div>
+            <div class="methods-item"><b>Circular direction</b><p>Zar/CircStat Rayleigh uniformity (<code>n ≥ 5</code>) and 4,999-permutation mean-angle difference tests among directional panels (<code>Rayleigh p &lt; 0.05</code>).</p></div>
+            <div class="methods-item"><b>Compact letter groups</b><p>Panels sharing any letter (<code>A, B, AB…</code>) do not differ significantly at Holm-adjusted <code>α = 0.05</code> for the active unit (<kbd>U</kbd>).</p></div>
+          </div>
+        </details>
         <div class="statistics-workspace">
           <div id="statistics-content"><div class="analysis-empty">Open this view after loading data to inspect inferential statistics.</div></div>
           <div id="summary-table-host"></div>
@@ -803,6 +849,38 @@
     </div>
   </aside>
 
+  <!-- Floating Frosted Inline-Doc Popover -->
+  <aside class="doc-popover" id="doc-popover" role="dialog" aria-label="Contextual method explanation" hidden>
+    <header class="doc-popover-head">
+      <span class="doc-popover-kicker"></span>
+      <button class="icon-button doc-popover-close" type="button" aria-label="Close explanation">×</button>
+    </header>
+    <h4 class="doc-popover-title"></h4>
+    <div class="doc-popover-diagram" hidden></div>
+    <div class="doc-popover-body"></div>
+    <footer class="doc-popover-foot">
+      <button type="button" class="compact doc-open-guide">Open in Field Guide →</button>
+    </footer>
+  </aside>
+
+  <!-- Interactive Searchable In-App Field Guide Modal (H) -->
+  <div class="modal-backdrop" id="guide-modal" hidden role="dialog" aria-modal="true" aria-label="Interactive Field Guide">
+    <div class="guide-dialog">
+      <header class="guide-head">
+        <div class="guide-head-title">
+          <span class="eyebrow">Interactive reference</span>
+          <h3>daarideepa Field Guide</h3>
+        </div>
+        <input id="guide-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search methods, formulas, flight debounce, Rayleigh, ROI, Python API…" aria-label="Search Field Guide">
+        <button class="icon-button" id="guide-close" type="button" aria-label="Close Field Guide">×</button>
+      </header>
+      <div class="guide-layout">
+        <nav class="guide-nav" id="guide-nav" aria-label="Field guide chapters"></nav>
+        <article class="guide-content" id="guide-content"></article>
+      </div>
+    </div>
+  </div>
+
   <!-- Cmd+K Command Palette -->
   <div class="modal-backdrop" id="cmdk-modal" hidden role="dialog" aria-modal="true" aria-label="Quick switcher and command palette">
     <div class="cmdk-dialog">
@@ -831,6 +909,7 @@
           <div class="shortcut-row"><span>Cycle spatial layers in Explore</span><span><kbd>←</kbd> <kbd>→</kbd></span></div>
           <div class="shortcut-row"><span>Toggle Controls sidebar</span><kbd>F</kbd></div>
           <div class="shortcut-row"><span>Open Source folder browser</span><span><kbd>⇧</kbd><kbd>B</kbd></span></div>
+          <div class="shortcut-row"><span>Interactive Field Guide</span><kbd>H</kbd></div>
           <div class="shortcut-row"><span>Keyboard shortcuts help</span><kbd>?</kbd></div>
           <div class="shortcut-row"><span>Exit Clean / close modal / clear solo</span><kbd>Esc</kbd></div>
         </section>

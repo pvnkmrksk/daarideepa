@@ -2,6 +2,7 @@ import {
   ALL_CATEGORY_KEYS, CATEGORY_LABELS, escapeHtml,
 } from "/static/ui/store.js";
 import {loadRecentSources} from "/static/ui/source_browser.js";
+import {TOPICS, TOPIC_ORDER} from "/static/ui/inline_docs.js";
 
 function fuzzyScore(query, candidate) {
   if (!query) return 1;
@@ -34,6 +35,7 @@ export function mountCommandPalette(ctx) {
     downloadActivePlot, downloadActiveSvg, copyActivePlot, exportNativeReport,
     openSourceBrowser, zoomSpatialBy, toggleGrid, toggleTargetRings,
     cycleFigurePreset, applyFigurePreset, toggleStatsUnit,
+    openFieldGuide, closeOverlays,
   } = ctx;
 
   const cmdkModal = byId("cmdk-modal");
@@ -118,6 +120,7 @@ export function mountCommandPalette(ctx) {
       {group: "Quick actions", label: "Export vector SVG figure", hint: "S", run: () => downloadActiveSvg()},
       {group: "Quick actions", label: "Copy high-DPI PNG to clipboard", hint: "⇧C", run: () => copyActivePlot?.()},
       {group: "Quick actions", label: "Export self-contained journal HTML report", hint: "⇧E", run: () => exportNativeReport()},
+      {group: "Quick actions", label: "Open interactive Field Guide", hint: "H", run: () => openFieldGuide?.()},
       {group: "Quick actions", label: "Show keyboard shortcuts cheat sheet", hint: "?", run: () => openShortcuts()},
     );
 
@@ -296,6 +299,18 @@ export function mountCommandPalette(ctx) {
       });
     }
 
+    // 9. Inline Documentation & Field Guide topics
+    for (const topicId of TOPIC_ORDER) {
+      const topic = TOPICS[topicId];
+      if (!topic) continue;
+      items.push({
+        group: "Field Guide",
+        label: topic.cmdkLabel || `Docs: ${topic.title}`,
+        hint: topic.kicker || "H",
+        run: () => openFieldGuide?.(topic.id),
+      });
+    }
+
     return items;
   }
 
@@ -353,6 +368,7 @@ export function mountCommandPalette(ctx) {
   function openCmdk() {
     if (!cmdkModal) return;
     closeShortcuts();
+    closeOverlays?.();
     cmdkModal.hidden = false;
     if (cmdkInput) cmdkInput.value = "";
     selectedIndex = 0;
@@ -367,6 +383,7 @@ export function mountCommandPalette(ctx) {
   function openShortcuts() {
     if (!shortcutsModal) return;
     closeCmdk();
+    closeOverlays?.();
     shortcutsModal.hidden = false;
   }
 
