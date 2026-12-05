@@ -70,20 +70,20 @@
   }
 
   .plot-section.nav-forward.active-section {
-    animation: rail-forward 0.16s cubic-bezier(0.2, 0.7, 0.2, 1);
+    animation: rail-forward var(--dur-ui, 140ms) var(--ease-ui, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .plot-section.nav-back.active-section {
-    animation: rail-back 0.16s cubic-bezier(0.2, 0.7, 0.2, 1);
+    animation: rail-back var(--dur-ui, 140ms) var(--ease-ui, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   @keyframes rail-forward {
-    from { opacity: 0.55; transform: translateX(8px); }
+    from { opacity: 0.62; transform: translateX(6px); }
     to { opacity: 1; transform: none; }
   }
 
   @keyframes rail-back {
-    from { opacity: 0.55; transform: translateX(-8px); }
+    from { opacity: 0.62; transform: translateX(-6px); }
     to { opacity: 1; transform: none; }
   }
 
@@ -217,6 +217,12 @@
   .explore-section[data-lens="polar"] .lens-panel[data-view="polar"],
   .explore-section[data-lens="transitions"] .lens-panel[data-view="transitions"] {
     display: flex;
+    animation: lens-enter var(--dur-ui, 140ms) var(--ease-ui, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  @keyframes lens-enter {
+    from { opacity: 0.68; transform: translateY(3px); }
+    to { opacity: 1; transform: none; }
   }
 
   /* 2x2 Spatial Overview Grid */
@@ -450,6 +456,12 @@
     border-radius: var(--radius-md);
     background: rgba(255, 255, 255, 0.99);
     box-shadow: var(--shadow-popover);
+    animation: popover-enter var(--dur-ui, 140ms) var(--ease-ui, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  @keyframes popover-enter {
+    from { opacity: 0; transform: translateY(-4px) scale(0.99); }
+    to { opacity: 1; transform: none; }
   }
 
   .path-settings .context-settings-panel,

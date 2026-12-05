@@ -468,7 +468,8 @@
     .workspace-kpi {
       max-width: 165px;
     }
-    #rail-clean-button {
+    #rail-clean-button,
+    #copy-plot-button {
       display: none;
     }
   }
@@ -512,7 +513,13 @@
     }
   }
 
-  /* Clean Presentation Mode — Zero dead left column, zero clutter */
+  /* Clean Publication Screenshot Mode — Pure white journal plate, ultra-minimal ghost header */
+  body.clean-mode,
+  .app-shell.clean-mode,
+  .clean-mode .workspace {
+    background: #ffffff !important;
+  }
+
   .app-shell.clean-mode {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -532,12 +539,41 @@
     height: 36px;
     min-height: 36px;
     max-height: 36px;
-    padding-block: 3px;
+    padding: 3px 118px 3px 12px;
+    background: #ffffff;
+    border-bottom: 1px solid rgba(20, 35, 31, 0.06);
+    box-shadow: none;
+    opacity: 0.36;
+    transition: opacity var(--dur-ui, 140ms) var(--ease-ui, ease), border-color var(--dur-ui, 140ms) var(--ease-ui, ease);
+  }
+
+  .clean-mode .view-rail:hover,
+  .clean-mode .view-rail:focus-within {
+    opacity: 1;
+    border-bottom-color: var(--line);
   }
 
   .clean-mode .rail-brand {
     display: flex !important;
     border-right: 0;
+  }
+
+  .clean-mode #download-plot-button,
+  .clean-mode #download-svg-button {
+    display: inline-flex !important;
+    min-height: 26px;
+    padding: 2px 9px;
+    font-size: 11px;
+    background: #ffffff;
+    color: var(--muted);
+    border-color: var(--line);
+  }
+
+  .clean-mode #download-plot-button:hover,
+  .clean-mode #download-svg-button:hover {
+    color: var(--teal-dark);
+    border-color: var(--teal-border);
+    background: var(--teal-soft);
   }
 
   .clean-mode .rail-menu,
@@ -551,25 +587,55 @@
   .clean-mode .cmdk-trigger,
   .clean-mode #shortcut-help-button,
   .clean-mode #rail-clean-button,
-  .clean-mode #download-plot-button,
-  .clean-mode #download-svg-button,
+  .clean-mode #copy-plot-button,
+  .clean-mode #active-filter-bar,
   .clean-mode .filter-pill-bar,
   .clean-mode .primary-toolbar,
   .clean-mode .lens-toolbar,
   .clean-mode .context-settings,
   .clean-mode .section-actions,
   .clean-mode .plot-hint,
-  .clean-mode .pinned-inspector {
+  .clean-mode .scroll-escape-pill,
+  .clean-mode #pinned-inspector,
+  .clean-mode .pinned-inspector,
+  .clean-mode #hud-reset-view,
+  .clean-mode #hud-coord-pills,
+  .clean-mode .overview-mode,
+  .clean-mode #curtain-state,
+  .clean-mode .tool-palette {
     display: none !important;
   }
 
+  .clean-mode .explore-section > .spatial-hud {
+    opacity: 0.38;
+    transition: opacity var(--dur-ui, 140ms) var(--ease-ui, ease);
+  }
+
+  .clean-mode .explore-section > .spatial-hud:hover,
+  .clean-mode .explore-section > .spatial-hud:focus-within {
+    opacity: 1;
+  }
+
+  .clean-mode .layer-switch {
+    box-shadow: none;
+    border-color: #e3ece9;
+    background: #fafcfb;
+  }
+
   .clean-mode .plot-section {
-    padding: 4px 8px 8px;
+    padding: 6px 12px 10px;
+    background: #ffffff;
   }
 
   .clean-mode .plot-card {
     padding: 2px;
+    background: #ffffff;
     border-color: transparent;
+    box-shadow: none;
+  }
+
+  .clean-mode .explore-section[data-lens="compare"] .lens-panel {
+    border-color: #e6eeec;
     box-shadow: none;
   }
 
@@ -579,15 +645,26 @@
     z-index: var(--z-modal, 120);
     top: 5px;
     right: 10px;
-    min-height: 27px;
-    padding: 4px 12px;
-    color: #ffffff;
-    background: #134a43;
-    border: 1px solid #0d3a34;
+    min-height: 26px;
+    padding: 3px 10px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid var(--line);
     border-radius: var(--radius-sm);
     font-size: 11px;
-    font-weight: 660;
-    box-shadow: 0 4px 14px rgba(15, 38, 34, 0.18);
+    font-weight: 620;
+    opacity: 0.42;
+    box-shadow: none;
+    transition: opacity var(--dur-ui, 140ms) var(--ease-ui, ease), color var(--dur-ui, 140ms) var(--ease-ui, ease), background-color var(--dur-ui, 140ms) var(--ease-ui, ease), border-color var(--dur-ui, 140ms) var(--ease-ui, ease);
+  }
+
+  .clean-exit:hover,
+  .clean-exit:focus-visible {
+    opacity: 1;
+    color: #ffffff;
+    background: #134a43;
+    border-color: #0d3a34;
+    box-shadow: 0 4px 14px rgba(15, 38, 34, 0.16);
   }
 
   .app-shell.clean-mode + .clean-exit {

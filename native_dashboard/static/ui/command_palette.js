@@ -31,7 +31,9 @@ export function mountCommandPalette(ctx) {
     byId, uiStore, getDatasetHeader, getDisplayNames, setDashboardView,
     loadDataset, toggleSidebar, setSidebarTab, resetView, toggleCleanMode,
     toggleCurtain, toggleMirrorPool, clearSubsetOverrides, soloAnimalByIndex,
-    downloadActivePlot, downloadActiveSvg, exportNativeReport, openSourceBrowser,
+    downloadActivePlot, downloadActiveSvg, copyActivePlot, exportNativeReport,
+    openSourceBrowser, zoomSpatialBy, toggleGrid, toggleTargetRings,
+    cycleFigurePreset, applyFigurePreset, toggleStatsUnit,
   } = ctx;
 
   const cmdkModal = byId("cmdk-modal");
@@ -63,12 +65,12 @@ export function mountCommandPalette(ctx) {
 
     // 2. Spatial layers
     const layers = [
-      ["trajectory", "Layer: Paths (WebGL2 trajectories)", "Explore"],
-      ["occupancy", "Layer: Occupancy heatmap", "Explore"],
-      ["direction", "Layer: Local flow & direction field", "Explore"],
-      ["polar", "Layer: Polar trial/animal resultants", "Explore"],
-      ["transitions", "Layer: Cell-entry transition probability", "Explore"],
-      ["compare", "Layer: 2×2 Linked spatial overview", "Explore"],
+      ["trajectory", "Layer: Paths (WebGL2 trajectories)", "⌥1"],
+      ["occupancy", "Layer: Occupancy heatmap", "⌥2"],
+      ["direction", "Layer: Local flow & direction field", "⌥3"],
+      ["polar", "Layer: Polar trial/animal resultants", "⌥4"],
+      ["transitions", "Layer: Cell-entry transition probability", "⌥5"],
+      ["compare", "Layer: 2×2 Linked spatial overview", "⌥6"],
     ];
     for (const [lens, label, hint] of layers) {
       items.push({group: "Spatial layers", label, hint, run: () => setDashboardView(lens)});
@@ -91,21 +93,32 @@ export function mountCommandPalette(ctx) {
       }
     }
 
-    // 4. Quick actions
+    // 4. Quick actions & Figure Style Presets
     items.push(
       {group: "Quick actions", label: "Load built-in sample dataset", hint: "Demo", run: () => loadDataset("daarideepa:demo")},
-      {group: "Quick actions", label: "Browse experiment folders…", hint: "Source", run: () => openSourceBrowser()},
+      {group: "Quick actions", label: "Browse experiment folders…", hint: "⇧B", run: () => openSourceBrowser()},
       {group: "Quick actions", label: "Toggle Controls sidebar", hint: "F", run: () => toggleSidebar()},
       {group: "Quick actions", label: "Sidebar: Subset & Split tab", hint: "Tab 1", run: () => setSidebarTab("subset", true)},
       {group: "Quick actions", label: "Sidebar: Filters & Gates tab", hint: "Tab 2", run: () => setSidebarTab("filters", true)},
       {group: "Quick actions", label: "Sidebar: Style & Recipe tab", hint: "Tab 3", run: () => setSidebarTab("style", true)},
-      {group: "Quick actions", label: "Reset spatial pan & zoom", hint: "R", run: () => resetView()},
-      {group: "Quick actions", label: "Toggle Clean presentation view", hint: "C", run: () => toggleCleanMode()},
+      {group: "Quick actions", label: "Zoom in spatial arena (1.25×)", hint: "+", run: () => zoomSpatialBy?.(true)},
+      {group: "Quick actions", label: "Zoom out spatial arena (0.8×)", hint: "−", run: () => zoomSpatialBy?.(false)},
+      {group: "Quick actions", label: "Reset spatial viewport & chart zoom", hint: "0 / R", run: () => resetView()},
+      {group: "Quick actions", label: "Toggle spatial grid", hint: "G", run: () => toggleGrid?.()},
+      {group: "Quick actions", label: "Toggle target ROI rings", hint: "B", run: () => toggleTargetRings?.()},
+      {group: "Quick actions", label: "Cycle figure style preset", hint: "L", run: () => cycleFigurePreset?.()},
+      {group: "Figure style", label: "Style preset: Journal (Default)", hint: "1.35 px · 0.56", run: () => applyFigurePreset?.("journal")},
+      {group: "Figure style", label: "Style preset: Talk / Poster (Bold)", hint: "2.15 px · 0.74", run: () => applyFigurePreset?.("talk")},
+      {group: "Figure style", label: "Style preset: Dense Cloud (Fine)", hint: "0.85 px · 0.34", run: () => applyFigurePreset?.("dense")},
+      {group: "Quick actions", label: "Toggle Trial vs Animal statistical unit", hint: "U", run: () => toggleStatsUnit?.()},
+      {group: "Quick actions", label: "Toggle Clean publication screenshot mode", hint: "C", run: () => toggleCleanMode()},
       {group: "Quick actions", label: "Toggle Curtain ring observer", hint: "O", run: () => toggleCurtain()},
       {group: "Quick actions", label: "Toggle Mirror pair pooling", hint: "M", run: () => toggleMirrorPool()},
-      {group: "Quick actions", label: "Export talk-ready PNG figure", hint: "PNG", run: () => downloadActivePlot()},
-      {group: "Quick actions", label: "Export vector SVG figure", hint: "SVG", run: () => downloadActiveSvg()},
-      {group: "Quick actions", label: "Export self-contained HTML report", hint: "HTML", run: () => exportNativeReport()},
+      {group: "Quick actions", label: "Export 300-DPI PNG figure", hint: "P", run: () => downloadActivePlot()},
+      {group: "Quick actions", label: "Export vector SVG figure", hint: "S", run: () => downloadActiveSvg()},
+      {group: "Quick actions", label: "Copy high-DPI PNG to clipboard", hint: "⇧C", run: () => copyActivePlot?.()},
+      {group: "Quick actions", label: "Export self-contained journal HTML report", hint: "⇧E", run: () => exportNativeReport()},
+      {group: "Quick actions", label: "Show keyboard shortcuts cheat sheet", hint: "?", run: () => openShortcuts()},
     );
 
     if (uiStore.soloSegment != null || uiStore.excludedSegments.size > 0) {

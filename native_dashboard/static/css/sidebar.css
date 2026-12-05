@@ -14,12 +14,16 @@
     background: #f5f8f7;
     border-right: 1px solid var(--line);
     z-index: var(--z-sidebar);
+    opacity: 1;
+    transform: translateX(0);
+    transition: opacity var(--dur-ui, 140ms) var(--ease-ui, ease), transform var(--dur-ui, 140ms) var(--ease-ui, ease), visibility var(--dur-ui, 140ms);
   }
 
   .controls-collapsed .sidebar {
     visibility: hidden;
     pointer-events: none;
-    transform: translateX(-102%);
+    opacity: 0;
+    transform: translateX(-16px);
   }
 
   @media (max-width: 1100px) {
@@ -150,6 +154,39 @@
   .sidebar[data-active-tab="style"] .sidebar-tab-panel[data-tab-panel="style"],
   .sidebar[data-active-tab="all"] .sidebar-tab-panel {
     display: flex;
+    animation: sidebar-tab-enter var(--dur-ui, 140ms) var(--ease-ui, ease);
+  }
+
+  @keyframes sidebar-tab-enter {
+    from { opacity: 0.45; transform: translateY(3px); }
+    to { opacity: 1; transform: none; }
+  }
+
+  .preset-sidebar-block {
+    display: grid;
+    gap: 5px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #e7efed;
+  }
+
+  .preset-sidebar-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 620;
+  }
+
+  .preset-pills {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .preset-pills button {
+    padding-inline: 5px !important;
+    font-size: 10.5px !important;
   }
 
   /* Control Cards */

@@ -51,5 +51,8 @@
 
     --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", ui-sans-serif, sans-serif;
     --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+    --dur-ui: 140ms;
+    --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
   }
 }

@@ -8,7 +8,7 @@ Start the app using the [installation guide](install.md). Open **Source → Load
 
 MATREX trajectory CSVs require **Current Time**, **CurrentStep**, **GameObjectPosX**, and **GameObjectPosZ** (**CurrentTrial** is optional and defaults to `0` on older 2023 schemas). Optional columns unlock additional coordinate spaces and metadata: **GameObjectRotY** (body yaw in degrees), **GameObjectPosY** (3D flight altitude), **SensPosX** / **SensPosY** (unwrapped spherical-treadmill or wingbeat coordinates), **SensRotYRad** / **SensRotY** (Rekkefly wingbeat differential or ball yaw), **ConfigFile**, **AnimalID** / **FlyID**, and protocol columns (**stepName**, **loopIndex**, **blackSideAtTrialStart**). Preflight automatically skips macOS `._*` AppleDouble files, non-trajectory sidecars (`*SimulatedData*`, `*BandData*`, `DL220THP_Thermo*`), and virtual stimulus CSVs (`*Clone*`, `Grating Generator`), and deduplicates archive/backup copies by size and content digest. Keep scene JSON and animal metadata (`AnimalMetadata.json` or `FlyMetaData.json`, plus optional `StreamingAssets/` scene JSONs) with the recording; multi-session parameter sweeps with differing target coordinates under one config name are resolved automatically per folder. A segment is scoped to `SourceFile + CurrentTrial + CurrentStep`. Positive X is right and positive Z is forward.
 
-Select a workspace from the top rail (**1–7**), or switch spatial layers in **Explore** (**← / →**). Drag a spatial plot to pan, scroll or pinch to zoom, and double-click (or **F**) to fit. Removable chips in the **Active filter bar** summarize every active subset or quality gate. **Clean** (**C**) hides chrome and collapses the sidebar for presentation. **Reset view** fits the plots.
+Select a workspace from the top rail (**1–7**), or switch spatial layers in **Explore** (**Alt+1–6** or **← / →**). Drag a spatial plot to pan (**Shift+Arrow** pans by 15%), scroll, pinch, or press **+ / −** to zoom smoothly (`1.25×`), and double-click (or press **0** / **R**) to reset spatial and chart zoom. Removable chips in the **Active filter bar** summarize every active subset or quality gate. **Clean** (**C**) hides toolbars, scrollbars, and chrome onto a pure white publication sheet so a direct OS screenshot looks like a finished journal plate.
 
 ## Sidebar settings
 
@@ -17,11 +17,11 @@ Controls are organized into three scoped tabs beneath the dataset provenance bad
 | Tab & group | Controls |
 | --- | --- |
 | **Subset & Split** · Dataset and animal visibility | Toggle animals individually (with colour swatches; double-click to solo) or use **Show all**, **Hide all**, or **Invert**. |
-| **Subset & Split** · Subsets, coordinate space, and panels | Choose **Coordinate space**: **Arena (X/Z)**, **Sensor (SensPosX/Y)** for open-loop treadmill runs, or **Altitude (Z/Y)** for 3D flight trajectories. Split or colour by **Treatment**, **Scene**, **VR arena**, **Animal**, **Source folder**, dynamic MATREX metadata (**Sex**, **Session comment**, **Experimenter**, **Step name**, **Loop index**, **Initial swap side**), **ROI outcome**, **Trial**, **Replicate order**, **Time**, **Velocity**, **Tortuosity**, **Altitude**, or **Flight state**. Set **Point budget**, **Panel columns**, **Moving samples only** (**Walk threshold**), **Spatial grid**, and **Marginal distributions** (**M**). |
-| **Subset & Split** · Mirror pairing | **Pool matched panel pairs** (**R**) combines matched left/right or control groups in one reference frame around a configurable X or Z mirror coordinate, persisted in URLs and JSON view recipes. |
+| **Subset & Split** · Subsets, coordinate space, and panels | Choose **Coordinate space**: **Arena (X/Z)**, **Sensor (SensPosX/Y)** for open-loop treadmill runs, or **Altitude (Z/Y)** for 3D flight trajectories. Split or colour by **Treatment**, **Scene**, **VR arena**, **Animal**, **Source folder**, dynamic MATREX metadata (**Sex**, **Session comment**, **Experimenter**, **Step name**, **Loop index**, **Initial swap side**), **ROI outcome**, **Trial**, **Replicate order**, **Time**, **Velocity**, **Tortuosity**, **Altitude**, or **Flight state**. Set **Point budget**, **Panel columns**, **Moving samples only** (**Walk threshold**), **Spatial grid** (**G**), and **Marginal profiles**. |
+| **Subset & Split** · Mirror pairing | **Pool matched panel pairs** (**M**) combines matched left/right or control groups in one reference frame around a configurable X or Z mirror coordinate, persisted in URLs and JSON view recipes. |
 | **Filters & Gates** · Data filters and rig gates | Filter categories with **All**, **None**, or **Invert**. Set ranges for trial, step, replicate order, local time, resultant `R` (`0.01` step), peak smoothed velocity, net displacement, and distance. Enable **Exclude empty / unmounted rigs** (auto-detected from `system_config.json` and motionless placeholder IDs) or **Min steering variance (rad²)** to gate tethered open-loop artifacts, plus **Jump threshold**, **Buffer (ms)**, **Min displacement**, and **Trim each edge**. |
-| **Filters & Gates** · Flight & Targets | **Flight** appears for explicit `flightDetected` columns or auto-derived Rekkefly `SensRotYRad` wingbeat variance (**Dim non-flying intervals**, **Filter by trial flight time**, **Minimum flying (%)**, **Variance override**). **Targets and ROI mask** controls target ring visibility, **Reach radius**, **Reached trials only**, **Trim after ROI exit**, and **Expected right fraction** (`0.50` default). |
-| **Style & Recipe** · Labels, statistical unit, units, and recipe | Rename categories and drag panels to reorder linked views. Choose **Statistical unit** (**Trial** vs **Animal**), **Polar R min/max**, and **Valid points min**. Display units (**cm** or **m**) auto-detect from scene scale and arena extent with manual override. **Capture**, **Copy**, **Download**, or **Apply** a `daari-deepa-view/v1` JSON recipe (loadable in Python via `trajectory_dashboard.load_view_recipe()`). |
+| **Filters & Gates** · Flight & Targets | **Flight** appears for explicit `flightDetected` columns or auto-derived Rekkefly `SensRotYRad` wingbeat variance (**Dim non-flying intervals**, **Filter by trial flight time**, **Minimum flying (%)**, **Variance override**). **Targets and ROI mask** controls target ring visibility (**B**), **Reach radius**, **Reached trials only**, **Trim after ROI exit**, and **Expected right fraction** (`0.50` default). |
+| **Style & Recipe** · Style presets, statistical unit, units, and recipe | Choose one-click **Figure style presets** (**L** cycles **Journal (Default)** `1.35 / 0.56`, **Talk / Poster (Bold)** `2.15 / 0.74`, and **Dense Cloud (Fine)** `0.85 / 0.34`). Rename categories and drag panels to reorder linked views. Choose **Statistical unit** (**Trial** vs **Animal**, **U**), **Polar R min/max**, and **Valid points min**. Display units (**cm** or **m**) auto-detect from scene scale and arena extent with manual override; spatial export panel dimensions default to aspect-aware `1120 × 1040`. **Capture**, **Copy**, **Download**, or **Apply** a `daari-deepa-view/v1` JSON recipe (loadable in Python via `trajectory_dashboard.load_view_recipe()`). |
 
 ## Explore layers and trial inspection
 
@@ -50,7 +50,26 @@ Local path **Tortuosity** (`path / chord`) is computed over a frame-rate-indepen
 - **Metrics** compares distance, displacement, speed, and tortuosity across treatments with Kruskal–Wallis omnibus p-values and Holm-adjusted Mann–Whitney compact letters.
 - **Statistics** presents Rayleigh circular tests, Holm-adjusted pairwise tests, and a sortable, filterable **Trial / Animal Summary Table** with **CSV** export.
 - **Diagnostics** reports discovered/duplicate/clone/sidecar/empty-rig counts alongside source distributions.
-- Top-rail **PNG**, **SVG**, and **Export native report** generate high-DPI rasters, publication vector `<svg>` figures (including `2×2` **Overview** composites), and self-contained offline HTML reports with interactive zoom, animated flow, summary tables, and embedded view recipes.
+- Top-rail **PNG** (**P**), **Copy** (**Shift+C**), **SVG** (**S**), and **Export native report** (**Shift+E**) generate aspect-aware 300-DPI publication PNGs (`1240×1160` 1-panel, `2200×1140` 2-panel, `3000×1080` 3-panel, `2200×2120` 4-panel spatial; `2560×1820` `2×2` Targets/Metrics; `2200×1240` Polar/Heading; `1800×720` histograms at `2.5×` scale), copy high-DPI PNGs straight to the clipboard for Keynote/PowerPoint/BioRender/Illustrator, export vector `<svg>` figures (including `2×2` **Overview** composites with `a/b/c/d` tags), and build self-contained journal-style offline HTML figure supplements with sticky section navigation, auto-generated scientific captions, per-figure zoom/reset/download, high-DPI animated flow vectors, and interactive sortable/searchable summary tables.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| **⌘K** / **Ctrl+K** or **/** | Open fuzzy Command Palette |
+| **?** | Open Keyboard Shortcuts modal |
+| **1–7** | Switch workspace (**Explore**, **Targets**, **Windows**, **Heading**, **Metrics**, **Statistics**, **Diagnostics**) |
+| **Alt+1–6** (or **← / →** in Explore) | Switch spatial layer (**Paths**, **Occupancy**, **Flow**, **Polar**, **Transitions**, **Overview 2×2**) |
+| **+ / =** and **−** | Smooth animated zoom in / out (`1.25×`) on active spatial canvas |
+| **Shift + ↑ / ↓ / ← / →** | Smooth `15%` pan on active spatial canvas |
+| **0** or **R** | Reset spatial viewport and chart zoom |
+| **G** / **B** / **Shift+B** | Toggle spatial grid / toggle target ROI rings / open Source folder browser |
+| **L** | Cycle figure style preset (**Journal** → **Talk / Poster** → **Dense Cloud**) |
+| **U** | Toggle **Trial** vs **Animal** statistical unit |
+| **C** / **O** / **M** / **F** | Clean publication mode / Curtain ring observer / Mirror pooling / Controls sidebar (`ArrowLeft`/`ArrowRight` on focused sidebar tabs) |
+| **Space**, **, / .**, **[ / ]**, **Shift+[ / Shift+]** | Play/pause, step playback `±2%`, previous/next segment, previous/next sibling folder |
+| **P** / **S** / **Shift+C** / **Shift+E** | Export 300-DPI PNG / Export vector SVG / Copy PNG to clipboard / Export offline HTML report |
+| **Esc** | Close modals & popovers, exit Clean mode, close pinned inspector, or clear solo trial |
 
 ## Live and recorded replay
 

@@ -30,10 +30,31 @@ export function setSidebarTab(byId, tabName, openDrawer = false) {
 export function bindSidebarTabs(byId) {
   const tabs = byId("sidebar-tabs");
   if (!tabs) return;
+  const order = ["subset", "filters", "style"];
   tabs.addEventListener("click", event => {
     const btn = event.target.closest("[data-sidebar-tab]");
     if (!btn) return;
     setSidebarTab(byId, btn.dataset.sidebarTab, false);
+  });
+  tabs.addEventListener("keydown", event => {
+    const currentBtn = event.target.closest("[data-sidebar-tab]");
+    if (!currentBtn) return;
+    const idx = Math.max(0, order.indexOf(currentBtn.dataset.sidebarTab));
+    let nextIdx = -1;
+    if (event.key === "ArrowRight") nextIdx = (idx + 1) % order.length;
+    else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + order.length) % order.length;
+    else if (event.key === "Home") nextIdx = 0;
+    else if (event.key === "End") nextIdx = order.length - 1;
+    else if (!event.metaKey && !event.ctrlKey && (event.key === "1" || event.key === "2" || event.key === "3")) {
+      nextIdx = Number(event.key) - 1;
+    }
+    if (nextIdx >= 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      const chosen = order[nextIdx];
+      setSidebarTab(byId, chosen, false);
+      tabs.querySelector(`[data-sidebar-tab="${chosen}"]`)?.focus();
+    }
   });
 }
 

@@ -164,6 +164,33 @@ export function createPlaybackController(ctx) {
     updatePlaybackScope();
   }
 
+  function stepPlaybackByFraction(deltaFraction = 0.02) {
+    const datasetHeader = getDatasetHeader();
+    const scrubber = byId("time-scrubber");
+    if (!datasetHeader || !scrubber || scrubber.disabled) return false;
+    if (playbackPlaying) stopPlayback(false);
+    const mode = playbackMode();
+    if (mode === "sequential") {
+      if (!visibleSegmentOptions.length) return false;
+      const count = visibleSegmentOptions.length;
+      const stepCount = Math.max(1, Math.round(count * Math.abs(deltaFraction))) * Math.sign(deltaFraction || 1);
+      const baseIndex = playbackActive ? sequentialSegmentIndex() : count - 1;
+      const next = Math.max(0, Math.min(count - 1, baseIndex + stepCount));
+      scrubber.value = next;
+      byId("playback-trial").value = String(visibleSegmentOptions[next].code);
+      playbackActive = true;
+      updatePlaybackScope();
+      return true;
+    }
+    const maxTime = Math.max(0.001, Number(scrubber.max) || 1);
+    const baseTime = playbackActive ? numberValue("time-scrubber", maxTime) : maxTime;
+    const nextTime = Math.max(0, Math.min(maxTime, baseTime + deltaFraction * maxTime));
+    scrubber.value = nextTime;
+    playbackActive = true;
+    updatePlaybackTime();
+    return true;
+  }
+
   function playbackTick(now) {
     if (!playbackPlaying) {
       playbackFrame = null;
@@ -289,6 +316,7 @@ export function createPlaybackController(ctx) {
     updatePlaybackScope,
     updatePlaybackTime,
     stepPlaybackSegment,
+    stepPlaybackByFraction,
     stopPlayback,
     togglePlayback,
     playSingleSegment,

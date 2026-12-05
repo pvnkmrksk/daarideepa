@@ -26,7 +26,7 @@
         </header>
         <div class="sidebar-actions">
           <button class="primary" id="apply-button" type="button" disabled title="Re-run worker analysis now">Update analysis</button>
-          <button class="quiet" id="export-button" type="button" disabled title="Download self-contained HTML report with figures, tables, and view recipe">Export native report</button>
+          <button class="quiet" id="export-button" type="button" disabled title="Download self-contained journal HTML report with figures, tables, and view recipe (Shift+E)">Export native report</button>
           <a class="quiet" id="live-link" href="/live/">Live telemetry ↗</a>
           <a class="quiet" id="recorded-link" href="/" hidden>Recorded runs ↗</a>
           <a class="quiet" href="https://github.com/pvnkmrksk/daarideepa/blob/main/docs/manual.md" target="_blank" rel="noreferrer">Manual ↗</a>
@@ -113,7 +113,7 @@
                 <option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option>
               </select>
             </label>
-            <label class="check"><input id="spatial-grid" type="checkbox" checked> Spatial grid</label>
+            <label class="check" title="Toggle spatial grid (G)"><input id="spatial-grid" type="checkbox" checked> Spatial grid</label>
             <label class="check"><input id="show-marginals" type="checkbox"> Marginal profiles</label>
             <label class="check span-two" title="Pool explicitly matched panel categories in one reflected coordinate frame (M)."><input id="mirror-pool" data-scope="full" type="checkbox"> <span id="mirror-pool-label">Pool matched panel pairs</span></label>
             <label class="check"><input id="moving-only" data-scope="movement" type="checkbox"> Moving only</label>
@@ -190,7 +190,7 @@
         <details class="control-card" open>
           <summary>Targets and ROI mask</summary>
           <div class="control-body two-up">
-            <label class="check"><input id="roi-show" type="checkbox" checked> Show target rings</label>
+            <label class="check" title="Toggle target ROI rings (B)"><input id="roi-show" type="checkbox" checked> Show target rings</label>
             <label>Reach radius<input id="roi-reach" data-scope="full" type="number" min="0.01" step="0.1" value="3"></label>
             <label class="check"><input id="roi-entered" data-scope="full" type="checkbox"> Reached trials only</label>
             <label class="check"><input id="roi-trim" data-scope="full" type="checkbox"> Trim after ROI exit</label>
@@ -202,7 +202,7 @@
         <details class="control-card" open>
           <summary>Statistical unit &amp; Polar R</summary>
           <div class="control-body two-up">
-            <label class="span-two">Independent unit
+            <label class="span-two" title="Toggle Trial vs Animal independent statistical unit (U)">Independent unit
               <select id="stats-unit" data-scope="statistics">
                 <option value="trial">Trial (segment)</option><option value="animal">Animal (mean per fly@VR)</option>
               </select>
@@ -225,8 +225,16 @@
       <!-- TAB 3: Style & Recipe -->
       <div class="sidebar-tab-panel" data-tab-panel="style">
         <details class="control-card" open>
-          <summary>Units and figure size</summary>
+          <summary>Units, style &amp; figure size</summary>
           <div class="control-body two-up">
+            <div class="span-two preset-sidebar-block">
+              <span class="preset-sidebar-label" title="Cycle figure style presets with key L">Figure style preset <kbd>L</kbd></span>
+              <div class="quick-pills preset-pills" data-sync-select="figure-preset" role="group" aria-label="Figure style preset">
+                <button type="button" data-value="journal" class="active" title="Journal (Default): width 1.35, opacity 0.56">Journal</button>
+                <button type="button" data-value="talk" title="Talk / Poster (Bold): width 2.15, opacity 0.74">Talk / Poster</button>
+                <button type="button" data-value="dense" title="Dense Cloud (Fine): width 0.85, opacity 0.34">Dense</button>
+              </div>
+            </div>
             <label class="span-two" title="Converts axis ticks, scale bars, and speed labels. Geometry stays in raw data units.">
               <span>1 data unit = <span class="unit-auto-badge" id="unit-auto-badge" hidden>Auto</span></span>
               <span class="unit-scale-row">
@@ -239,8 +247,8 @@
                 </select>
               </span>
             </label>
-            <label title="PNG export pixels per treatment panel">Export panel W<input id="fig-panel-width" type="number" min="640" step="10" value="1600"></label>
-            <label title="PNG export pixels per treatment panel">Export panel H<input id="fig-panel-height" type="number" min="360" step="10" value="900"></label>
+            <label title="Spatial PNG export pixels per panel (aspect-aware smart default)">Export panel W<input id="fig-panel-width" type="number" min="640" step="10" value="1120"></label>
+            <label title="Spatial PNG export pixels per panel (aspect-aware smart default)">Export panel H<input id="fig-panel-height" type="number" min="360" step="10" value="1040"></label>
             <label class="span-two">Screen plot height
               <select id="plot-host-height">
                 <option value="auto" selected>Auto</option>
@@ -304,15 +312,15 @@
         <button class="rail-action rail-menu" id="controls-toggle" type="button" aria-expanded="false" aria-controls="analysis-sidebar" aria-label="Open analysis controls (F)" title="Toggle analysis controls (F)"><span class="rail-menu-icon" aria-hidden="true">☰</span><span class="rail-menu-label">Controls</span></button>
         <div class="rail-brand" aria-label="daarideepa"><img class="rail-brand-logo" src="/static/daarideepa.png" alt=""><b>daarideepa</b></div>
         <button class="icon-button rail-step" id="view-prev" type="button" aria-label="Previous view">‹</button>
-        <div class="view-rail-track" title="Keys 1–7 or ↑/↓ switch workspaces. Within Explore, ←/→ switches spatial layers.">
-          <button type="button" data-view-button="trajectory" class="active">Explore</button>
+        <div class="view-rail-track" title="Keys 1–7 switch workspaces. Alt+1–6 or ←/→ switch spatial layers.">
+          <button type="button" data-view-button="trajectory" class="active" title="Explore spatial workspace (1)">Explore</button>
           <span class="rail-divider" aria-hidden="true"></span>
-          <button type="button" data-view-button="roi">Targets</button>
-          <button type="button" data-view-button="windows">Windows</button>
-          <button type="button" data-view-button="heading">Heading</button>
-          <button type="button" data-view-button="metrics">Metrics</button>
-          <button type="button" data-view-button="statistics">Statistics</button>
-          <button type="button" data-view-button="diagnostics">Diagnostics</button>
+          <button type="button" data-view-button="roi" title="Target outcomes &amp; binomial choices (2)">Targets</button>
+          <button type="button" data-view-button="windows" title="Paired spatial observation windows (3)">Windows</button>
+          <button type="button" data-view-button="heading" title="Signed heading over local trial time (4)">Heading</button>
+          <button type="button" data-view-button="metrics" title="Trial distance, displacement, speed &amp; tortuosity (5)">Metrics</button>
+          <button type="button" data-view-button="statistics" title="Inferential tests &amp; retained summary table (6)">Statistics</button>
+          <button type="button" data-view-button="diagnostics" title="Load-time velocity &amp; displacement distributions (7)">Diagnostics</button>
         </div>
         <button class="icon-button rail-step" id="view-next" type="button" aria-label="Next view">›</button>
         <div class="rail-spacer" aria-hidden="true"></div>
@@ -329,7 +337,7 @@
         <button class="rail-action curtain-action" id="curtain-toggle" type="button" aria-expanded="false" aria-controls="curtain-palette" title="Curtain ring observer (O): add, combine, resize, or delete shared spatial rings"><span class="curtain-icon" aria-hidden="true"></span><span class="curtain-label">Curtain</span></button>
 
         <details class="source-popover" id="source-popover">
-          <summary title="Open data source &amp; server folder browser">Source</summary>
+          <summary title="Open data source &amp; server folder browser (Shift+B)">Source</summary>
           <form class="source-form" id="source-form">
             <div>
               <label for="source-input">CSV, folder, or recursive glob</label>
@@ -402,9 +410,10 @@
           <progress id="load-progress" max="100" value="0" hidden aria-label="Dataset loading progress"></progress>
         </div>
 
-        <button class="rail-action" id="rail-clean-button" type="button" title="Toggle distraction-free clean presentation view (C)">Clean</button>
-        <button class="rail-action primary-outline" id="download-plot-button" type="button" title="Download high-resolution talk-ready PNG">PNG</button>
-        <button class="rail-action" id="download-svg-button" type="button" title="Download crisp vector SVG of the active figure">SVG</button>
+        <button class="rail-action" id="rail-clean-button" type="button" title="Toggle distraction-free publication view (C)">Clean</button>
+        <button class="rail-action primary-outline" id="download-plot-button" type="button" title="Download aspect-aware 300-DPI PNG figure (P)">PNG</button>
+        <button class="rail-action" id="copy-plot-button" type="button" title="Copy high-DPI PNG figure to clipboard (Shift+C)">Copy</button>
+        <button class="rail-action" id="download-svg-button" type="button" title="Download crisp vector SVG of the active figure (S)">SVG</button>
         <button class="icon-button" id="shortcut-help-button" type="button" aria-label="Keyboard shortcuts (?)" title="Keyboard shortcuts (?)">?</button>
       </nav>
 
@@ -428,12 +437,12 @@
       <section class="plot-section explore-section active-section" id="explore-section" data-lens="trajectory">
         <div class="spatial-hud" aria-label="Spatial layers and curtain tools">
           <div class="layer-switch" role="tablist" aria-label="Spatial representation">
-            <button type="button" data-layer-button="trajectory" class="active" role="tab">Paths</button>
-            <button type="button" data-layer-button="occupancy" role="tab">Occupancy</button>
-            <button type="button" data-layer-button="direction" role="tab">Flow</button>
-            <button type="button" data-layer-button="polar" role="tab">Polar</button>
-            <button type="button" data-layer-button="transitions" role="tab">Transitions</button>
-            <button type="button" data-layer-button="compare" role="tab" aria-label="Spatial overview">Overview</button>
+            <button type="button" data-layer-button="trajectory" class="active" role="tab" title="Spatial trajectories (Alt+1)">Paths</button>
+            <button type="button" data-layer-button="occupancy" role="tab" title="Spatial density heatmap (Alt+2)">Occupancy</button>
+            <button type="button" data-layer-button="direction" role="tab" title="Local circular mean flow field (Alt+3)">Flow</button>
+            <button type="button" data-layer-button="polar" role="tab" title="Polar resultant vectors &amp; Rayleigh test (Alt+4)">Polar</button>
+            <button type="button" data-layer-button="transitions" role="tab" title="Cell-entry transition probability (Alt+5)">Transitions</button>
+            <button type="button" data-layer-button="compare" role="tab" aria-label="Spatial overview" title="Linked 2×2 spatial overview (Alt+6)">Overview</button>
           </div>
           <label class="overview-mode">Overview<select id="overview-grouping" aria-label="Overview detail">
             <option value="pooled">Pooled · 4 views</option><option value="panels" selected>All panels × 4</option>
@@ -443,7 +452,7 @@
             <button type="button" data-value="sensor" data-requires="sensor">Sensor</button>
             <button type="button" data-value="altitude" data-requires="altitude">Altitude Z/Y</button>
           </div>
-          <button class="hud-action" id="hud-reset-view" type="button" disabled title="Reset pan and zoom across all spatial views (R)">↺ Reset view</button>
+          <button class="hud-action" id="hud-reset-view" type="button" disabled title="Reset pan and zoom across all views (0 or R)">↺ Reset view</button>
           <span class="curtain-state" id="curtain-state" hidden>Curtain off</span>
           <button id="ring-quick-add" type="button" hidden aria-hidden="true" tabindex="-1">Add</button>
           <button id="ring-quick-delete" type="button" hidden aria-hidden="true" tabindex="-1">Delete</button>
@@ -463,9 +472,22 @@
                 <label>Displayed trials <input id="trial-fraction" type="range" min="1" max="100" value="100"></label>
                 <output id="fraction-output">100%</output>
                 <button class="compact" id="resample-button" type="button" disabled>New sample</button>
-                <details class="context-settings path-settings"><summary>Path style</summary><div class="context-settings-panel">
-                  <label>Line width<input id="trajectory-width" type="range" min="0.5" max="3" step="0.05" value="1.1"></label>
-                  <label>Opacity<input id="trajectory-opacity" type="range" min="0.03" max="1" step="0.01" value="0.50"></label>
+                <details class="context-settings path-settings"><summary title="Trajectory stroke width, opacity &amp; style presets (L)">Path style</summary><div class="context-settings-panel">
+                  <label class="span-two">Style preset (L)
+                    <select id="figure-preset" title="Choose Journal, Talk/Poster, or Dense Cloud rendering preset (L)">
+                      <option value="journal" selected>Journal (Default)</option>
+                      <option value="talk">Talk / Poster (Bold)</option>
+                      <option value="dense">Dense Cloud (Fine)</option>
+                      <option value="custom" hidden>Custom</option>
+                    </select>
+                  </label>
+                  <div class="quick-pills preset-pills span-two" data-sync-select="figure-preset" role="group" aria-label="Path style preset">
+                    <button type="button" data-value="journal" class="active">Journal</button>
+                    <button type="button" data-value="talk">Talk / Poster</button>
+                    <button type="button" data-value="dense">Dense Cloud</button>
+                  </div>
+                  <label>Line width<input id="trajectory-width" type="range" min="0.5" max="3.5" step="0.05" value="1.35"></label>
+                  <label>Opacity<input id="trajectory-opacity" type="range" min="0.03" max="1" step="0.01" value="0.56"></label>
                   <small class="span-two">The point budget controls decimation only; filters and statistics still use every retained sample.</small>
                 </div></details>
                 <details class="context-settings playback-settings"><summary>Playback settings</summary><div class="context-settings-panel">
@@ -718,7 +740,7 @@
     </main>
   </div>
 
-  <button class="clean-exit" id="clean-exit" type="button">Return to full controls (Esc)</button>
+  <button class="clean-exit" id="clean-exit" type="button" title="Return to full controls (Esc or C)">Return (Esc)</button>
 
   <!-- Pinned Trial / Outlier Inspector Card -->
   <aside class="pinned-inspector" id="pinned-inspector" hidden aria-label="Pinned trial inspector">
@@ -758,19 +780,45 @@
         <h3>Keyboard shortcuts</h3>
         <button class="icon-button" id="shortcuts-close" type="button" aria-label="Close shortcuts">×</button>
       </header>
-      <div class="shortcuts-grid">
-        <div class="shortcut-row"><span>Command palette / jump</span><span><kbd>⌘K</kbd> or <kbd>/</kbd></span></div>
-        <div class="shortcut-row"><span>Toggle Controls sidebar</span><kbd>F</kbd></div>
-        <div class="shortcut-row"><span>Workspaces (Explore..Diagnostics)</span><span><kbd>1</kbd> – <kbd>7</kbd></span></div>
-        <div class="shortcut-row"><span>Spatial layers (Paths..Overview)</span><span><kbd>←</kbd> <kbd>→</kbd></span></div>
-        <div class="shortcut-row"><span>Play / pause trajectories</span><kbd>Space</kbd></div>
-        <div class="shortcut-row"><span>Previous / next segment</span><span><kbd>[</kbd> <kbd>]</kbd></span></div>
-        <div class="shortcut-row"><span>Previous / next sibling folder</span><span><kbd>⇧[</kbd> <kbd>⇧]</kbd></span></div>
-        <div class="shortcut-row"><span>Reset spatial pan &amp; zoom</span><kbd>R</kbd></div>
-        <div class="shortcut-row"><span>Clean presentation view</span><kbd>C</kbd></div>
-        <div class="shortcut-row"><span>Curtain ring observer</span><kbd>O</kbd></div>
-        <div class="shortcut-row"><span>Toggle mirror pair pooling</span><kbd>M</kbd></div>
-        <div class="shortcut-row"><span>Close modal / exit solo or clean</span><kbd>Esc</kbd></div>
+      <div class="shortcuts-sections">
+        <section class="shortcuts-group">
+          <h4>Navigation &amp; Layers</h4>
+          <div class="shortcut-row"><span>Command palette / fuzzy jump</span><span><kbd>⌘K</kbd> or <kbd>/</kbd></span></div>
+          <div class="shortcut-row"><span>Workspaces (Explore..Diagnostics)</span><span><kbd>1</kbd> – <kbd>7</kbd></span></div>
+          <div class="shortcut-row"><span>Spatial layers (Paths..Overview 2×2)</span><span><kbd>⌥1</kbd> – <kbd>⌥6</kbd></span></div>
+          <div class="shortcut-row"><span>Cycle spatial layers in Explore</span><span><kbd>←</kbd> <kbd>→</kbd></span></div>
+          <div class="shortcut-row"><span>Toggle Controls sidebar</span><kbd>F</kbd></div>
+          <div class="shortcut-row"><span>Open Source folder browser</span><span><kbd>⇧</kbd><kbd>B</kbd></span></div>
+          <div class="shortcut-row"><span>Keyboard shortcuts help</span><kbd>?</kbd></div>
+          <div class="shortcut-row"><span>Exit Clean / close modal / clear solo</span><kbd>Esc</kbd></div>
+        </section>
+        <section class="shortcuts-group">
+          <h4>Viewport, Overlays &amp; Style</h4>
+          <div class="shortcut-row"><span>Smooth zoom in / out (1.25×)</span><span><kbd>+</kbd> <kbd>−</kbd></span></div>
+          <div class="shortcut-row"><span>Smooth pan spatial arena (15%)</span><span><kbd>⇧</kbd> + <kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd></span></div>
+          <div class="shortcut-row"><span>Reset viewport &amp; chart zoom</span><span><kbd>0</kbd> or <kbd>R</kbd></span></div>
+          <div class="shortcut-row"><span>Cycle figure style preset</span><kbd>L</kbd></div>
+          <div class="shortcut-row"><span>Toggle spatial grid</span><kbd>G</kbd></div>
+          <div class="shortcut-row"><span>Toggle target ROI rings</span><kbd>B</kbd></div>
+          <div class="shortcut-row"><span>Toggle Trial vs Animal unit</span><kbd>U</kbd></div>
+          <div class="shortcut-row"><span>Clean publication screenshot mode</span><kbd>C</kbd></div>
+          <div class="shortcut-row"><span>Curtain ring observer</span><kbd>O</kbd></div>
+          <div class="shortcut-row"><span>Toggle mirror pair pooling</span><kbd>M</kbd></div>
+        </section>
+        <section class="shortcuts-group">
+          <h4>Playback &amp; Sessions</h4>
+          <div class="shortcut-row"><span>Play / pause trajectory animation</span><kbd>Space</kbd></div>
+          <div class="shortcut-row"><span>Step playback −2% / +2%</span><span><kbd>,</kbd> <kbd>.</kbd></span></div>
+          <div class="shortcut-row"><span>Previous / next trial segment</span><span><kbd>[</kbd> <kbd>]</kbd></span></div>
+          <div class="shortcut-row"><span>Previous / next sibling folder</span><span><kbd>⇧[</kbd> <kbd>⇧]</kbd></span></div>
+        </section>
+        <section class="shortcuts-group">
+          <h4>Publication Exports</h4>
+          <div class="shortcut-row"><span>Export 300-DPI PNG figure</span><kbd>P</kbd></div>
+          <div class="shortcut-row"><span>Export crisp vector SVG figure</span><kbd>S</kbd></div>
+          <div class="shortcut-row"><span>Copy high-DPI PNG to clipboard</span><span><kbd>⇧</kbd><kbd>C</kbd></span></div>
+          <div class="shortcut-row"><span>Export offline journal HTML report</span><span><kbd>⇧</kbd><kbd>E</kbd></span></div>
+        </section>
       </div>
     </div>
   </div>

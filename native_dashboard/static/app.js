@@ -21,8 +21,11 @@ import {
 import {mountInspectorAndSummaryTable} from "/static/ui/inspector_table.js";
 import {createPlaybackController} from "/static/ui/playback.js";
 import {
-  captureSelfContainedReport, exportActiveFigureSvg, snapshotChart,
+  DEFAULT_SPATIAL_PANEL_HEIGHT, DEFAULT_SPATIAL_PANEL_WIDTH, FIGURE_PRESET_ORDER,
+  FIGURE_STYLE_PRESETS, captureSelfContainedReport, exportActiveFigureSvg,
+  resolveFigurePresetKey, snapshotChart, snapshotDiagnosticsComposite,
   snapshotOverviewComposite, snapshotSpatialRenderer, talkGrid,
+  writePngDataUrlToClipboard,
 } from "/static/ui/report_export.js";
 
 const {
@@ -155,6 +158,15 @@ function setLoadProgress(value = null) {
   }
 }
 
+function showTransientToast(title, detail = "", durationMs = 1900) {
+  clearTimeout(statusToastTimer);
+  showStatusToast("info", title, detail);
+  statusToastTimer = setTimeout(() => {
+    statusToastTimer = null;
+    hideStatusToast();
+  }, durationMs);
+}
+
 byId("toast-dismiss")?.addEventListener("click", hideStatusToast);
 
 let trajectoryRenderer = null;
@@ -198,6 +210,7 @@ try {
   transitionRenderer = new TransitionRenderer(byId("transition-plot"), handleSpatialViewChange);
   spatialRenderers = [trajectoryRenderer, heatmapRenderer, directionRenderer, transitionRenderer].filter(Boolean);
   echartsAnimalRenderers = [polarRenderer, headingRenderer, metricsRenderer, roiRenderer].filter(Boolean);
+  trajectoryRenderer?.setLineStyle?.(numberValue("trajectory-width", 1.35), numberValue("trajectory-opacity", 0.56));
 } catch (error) {
   spatialRenderers = [trajectoryRenderer, heatmapRenderer, directionRenderer, transitionRenderer].filter(Boolean);
   echartsAnimalRenderers = [polarRenderer, headingRenderer, metricsRenderer, roiRenderer].filter(Boolean);
@@ -823,6 +836,7 @@ function restoreViewStateFromUrl() {
     "heading-mode": params.get("hmode"),
     "heading-bin": params.get("hbin"),
     "heading-sectors": params.get("hsec"),
+    "figure-preset": params.get("fpreset"),
     "trajectory-width": params.get("tw"),
     "trajectory-opacity": params.get("topacity"),
     "heat-metric": params.get("hmetric"),
@@ -983,6 +997,16 @@ function restoreViewStateFromUrl() {
 
   applyDisplayUnits(false);
   applyPlotHostHeight(false);
+  if (params.get("fpreset") && !params.has("tw") && !params.has("topacity") && FIGURE_STYLE_PRESETS[params.get("fpreset")]) {
+    const preset = FIGURE_STYLE_PRESETS[params.get("fpreset")];
+    if (byId("trajectory-width")) byId("trajectory-width").value = preset.width;
+    if (byId("trajectory-opacity")) byId("trajectory-opacity").value = preset.opacity;
+  } else if (byId("figure-preset")) {
+    byId("figure-preset").value = resolveFigurePresetKey(
+      numberValue("trajectory-width", 1.35),
+      numberValue("trajectory-opacity", 0.56),
+    );
+  }
   syncQuickPills();
 }
 
@@ -1144,6 +1168,7 @@ let reportRequestId = null;
 let reportCapturing = false;
 let pngRequestId = null;
 let svgRequestId = null;
+let copyRequestId = null;
 
 function cancelPendingReport() {
   if (pngRequestId != null) {
@@ -1155,6 +1180,11 @@ function cancelPendingReport() {
     if (pendingCompute?.requestId === svgRequestId) pendingCompute = null;
     svgRequestId = null;
     if (byId("download-svg-button")) byId("download-svg-button").disabled = false;
+  }
+  if (typeof copyRequestId !== "undefined" && copyRequestId != null) {
+    if (pendingCompute?.requestId === copyRequestId) pendingCompute = null;
+    copyRequestId = null;
+    if (byId("copy-plot-button")) byId("copy-plot-button").disabled = false;
   }
   if (reportRequestId == null) return;
   if (pendingCompute?.requestId === reportRequestId) pendingCompute = null;
@@ -1428,7 +1458,7 @@ function renderProducts(incoming, summary, quiet = false, completedScope = null)
   if (incoming.trajectory && trajectoryRenderer) {
     incoming.trajectory.columns = numberValue("panel-columns");
     trajectoryRenderer.setData(incoming.trajectory, preserve);
-    trajectoryRenderer.setLineStyle(numberValue("trajectory-width", 1.1), numberValue("trajectory-opacity", 0.5));
+    trajectoryRenderer.setLineStyle(numberValue("trajectory-width", 1.35), numberValue("trajectory-opacity", 0.56));
     trajectoryRenderer.setObservationWindows(byId("window-show").checked ? observationWindows() : []);
     playback.updatePlaybackScope();
     if (preserve) trajectoryRenderer.setView(sharedView, false);
@@ -1575,6 +1605,11 @@ function handleWorkerMessage(event) {
         svgRequestId = null;
         if (byId("download-svg-button")) byId("download-svg-button").disabled = false;
         downloadActiveSvg();
+      }
+      if (message.requestId === copyRequestId) {
+        copyRequestId = null;
+        if (byId("copy-plot-button")) byId("copy-plot-button").disabled = false;
+        void copyActivePlot();
       }
     }
     flushCompute();
@@ -1830,6 +1865,40 @@ function applyPlotHostHeight(redraw = true) {
   }
 }
 
+function allChartRenderers() {
+  return [
+    polarRenderer, headingRenderer, metricsRenderer, roiRenderer,
+    velocityHistogram, displacementHistogram,
+  ].filter(Boolean);
+}
+
+function redrawCharts(preserveZoom = true) {
+  const isClean = Boolean(shell?.classList.contains("clean-mode"));
+  const hasNativePubHook = "isPublicationMode" in ChartsModule;
+  for (const renderer of allChartRenderers()) {
+    renderer.chart?.resize?.({animation: {duration: 0}});
+    renderer.cleanMode = isClean;
+    renderer.publicationMode = isClean;
+    if (typeof renderer.setCleanMode === "function") {
+      renderer.setCleanMode(isClean);
+    } else if (!hasNativePubHook) {
+      renderer.exportMode = isClean;
+    }
+    if (renderer.data) {
+      renderer.draw?.(preserveZoom);
+      if (isClean && !hasNativePubHook && typeof renderer.setCleanMode !== "function" && renderer.chart) {
+        const opt = renderer.chart.getOption?.();
+        if (opt && Array.isArray(opt.dataZoom) && opt.dataZoom.some(dz => dz?.type === "slider")) {
+          renderer.chart.setOption({
+            toolbox: {show: false},
+            dataZoom: opt.dataZoom.map(dz => (dz?.type === "slider" ? {...dz, show: false} : dz)),
+          });
+        }
+      }
+    }
+  }
+}
+
 function redrawForPixelRatio() {
   for (const renderer of spatialRenderers) {
     if (!renderer?.host) continue;
@@ -1839,13 +1908,7 @@ function redrawForPixelRatio() {
     renderer.resize();
     renderer.draw();
   }
-  for (const renderer of [
-    polarRenderer, headingRenderer, metricsRenderer, roiRenderer,
-    velocityHistogram, displacementHistogram,
-  ]) {
-    renderer?.chart?.resize?.({animation: {duration: 0}});
-    renderer?.draw?.();
-  }
+  redrawCharts(true);
 }
 
 function installDevicePixelRatioWatcher() {
@@ -1973,43 +2036,11 @@ function setDashboardView(view, save = true) {
   if (save) persistState();
 }
 
-async function downloadActivePlot() {
-  if (!workerReady || loadingDataset || reportCapturing) return;
-
+function missingProductForExport() {
   if (currentView === "compare") {
     const needed = ["trajectory", "heatmap", "direction", "polar"];
-    if (needed.some(k => !products[k])) {
-      clearTimeout(computeTimer);
-      scheduledScope = null;
-      byId("download-plot-button").disabled = true;
-      setStatus("working", "Preparing 2×2 overview", "Calculating all four spatial layers before compositing the PNG.");
-      pngRequestId = queueCompute("overview", {quiet: true});
-      return;
-    }
-    setStatus("working", "Compositing 2×2 Overview PNG", "Rendering Paths, Occupancy, Flow, and Polar into one high-DPI sheet.");
-    try {
-      const url = await snapshotOverviewComposite({
-        products,
-        trajectoryRenderer,
-        heatmapRenderer,
-        directionRenderer,
-        polarRenderer,
-        numberValue,
-        effectiveDevicePixelRatio,
-      });
-      if (!url) throw new Error("Could not capture the 2×2 overview.");
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `daarideepa-overview-2x2-${new Date().toISOString().slice(0, 10)}.png`;
-      anchor.click();
-      setStatus("ready", "2×2 Overview PNG exported", "All four linked spatial views were composited at publication resolution.");
-    } catch (error) {
-      setStatus("error", "PNG export failed", error.message || String(error));
-    }
-    return;
+    return needed.some(k => !products[k]) ? "overview" : null;
   }
-
-  const lens = currentView;
   const productKey = {
     occupancy: "heatmap",
     direction: "direction",
@@ -2020,43 +2051,99 @@ async function downloadActivePlot() {
     heading: "heading",
     polar: "polar",
     trajectory: "trajectory",
-  }[lens];
-  if (productKey && !products[productKey]) {
+  }[currentView];
+  return productKey && !products[productKey] ? scopeForCurrentView() : null;
+}
+
+async function captureActivePlotDataUrl() {
+  if (currentView === "compare") {
+    return snapshotOverviewComposite({
+      products,
+      trajectoryRenderer,
+      heatmapRenderer,
+      directionRenderer,
+      polarRenderer,
+      numberValue,
+      effectiveDevicePixelRatio,
+    });
+  }
+  const lens = currentView;
+  const exports = {
+    trajectory: () => snapshotSpatialRenderer(trajectoryRenderer, products.trajectory, numberValue, effectiveDevicePixelRatio),
+    occupancy: () => snapshotSpatialRenderer(heatmapRenderer, products.heatmap, numberValue, effectiveDevicePixelRatio),
+    direction: () => snapshotSpatialRenderer(directionRenderer, products.direction, numberValue, effectiveDevicePixelRatio),
+    transitions: () => snapshotSpatialRenderer(transitionRenderer, products.transition, numberValue, effectiveDevicePixelRatio),
+    polar: () => snapshotChart(polarRenderer, numberValue, effectiveDevicePixelRatio, 700, products.polar),
+    heading: () => snapshotChart(headingRenderer, numberValue, effectiveDevicePixelRatio, 700, products.heading),
+    roi: () => snapshotChart(roiRenderer, numberValue, effectiveDevicePixelRatio, 700, null, 4),
+    metrics: () => snapshotChart(metricsRenderer, numberValue, effectiveDevicePixelRatio, 700, null, 4),
+    diagnostics: () => snapshotDiagnosticsComposite(velocityHistogram, displacementHistogram, numberValue, effectiveDevicePixelRatio),
+  };
+  return exports[lens] ? await exports[lens]() : null;
+}
+
+async function downloadActivePlot() {
+  if (!workerReady || loadingDataset || reportCapturing) return;
+  const missingScope = missingProductForExport();
+  if (missingScope) {
     clearTimeout(computeTimer);
     scheduledScope = null;
     byId("download-plot-button").disabled = true;
-    setStatus("working", "Preparing current plot", "The latest settings will be drawn before the PNG is exported.");
-    pngRequestId = queueCompute(scopeForCurrentView(), {quiet: true});
+    setStatus(
+      "working",
+      missingScope === "overview" ? "Preparing 2×2 overview" : "Preparing current plot",
+      "Calculating the active view before rendering the 300-DPI PNG.",
+    );
+    pngRequestId = queueCompute(missingScope, {quiet: true});
     return;
   }
-  const exports = {
-    trajectory: {product: products.trajectory, capture: () => snapshotSpatialRenderer(trajectoryRenderer, products.trajectory, numberValue, effectiveDevicePixelRatio)},
-    occupancy: {product: products.heatmap, capture: () => snapshotSpatialRenderer(heatmapRenderer, products.heatmap, numberValue, effectiveDevicePixelRatio)},
-    direction: {product: products.direction, capture: () => snapshotSpatialRenderer(directionRenderer, products.direction, numberValue, effectiveDevicePixelRatio)},
-    transitions: {product: products.transition, capture: () => snapshotSpatialRenderer(transitionRenderer, products.transition, numberValue, effectiveDevicePixelRatio)},
-    polar: {product: products.polar, capture: () => snapshotChart(polarRenderer, numberValue, effectiveDevicePixelRatio, 700, products.polar)},
-    heading: {product: products.heading, capture: () => snapshotChart(headingRenderer, numberValue, effectiveDevicePixelRatio, 700, products.heading)},
-    roi: {product: {panelCount: 4}, capture: () => snapshotChart(roiRenderer, numberValue, effectiveDevicePixelRatio, 700, null, 4)},
-    metrics: {product: {panelCount: 4}, capture: () => snapshotChart(metricsRenderer, numberValue, effectiveDevicePixelRatio, 700, null, 4)},
-    diagnostics: {product: {panelCount: 1}, capture: () => snapshotChart(velocityHistogram, numberValue, effectiveDevicePixelRatio, 430, null, 1)},
-  };
+
+  const lens = currentView === "compare" ? "overview-2x2" : currentView;
   setStatus(
     "working",
-    "Rendering talk-ready PNG",
-    `Using a two-column grid with ${formatNumber(numberValue("fig-panel-width", 1600), 0)} × ${formatNumber(numberValue("fig-panel-height", 900), 0)} output pixels per panel.`,
+    currentView === "compare" ? "Compositing 2×2 Overview PNG" : "Rendering 300-DPI PNG",
+    "Capturing aspect-aware publication plate at 2.5× high-DPI resolution.",
   );
   try {
-    const spec = exports[lens];
-    const url = spec?.capture();
+    const url = await captureActivePlotDataUrl();
     if (!url) throw new Error("Open a rendered plot before exporting it.");
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = `daarideepa-${lens}-${new Date().toISOString().slice(0, 10)}.png`;
     anchor.click();
-    const layout = talkGrid(spec.product || {panelCount: 1}, numberValue, effectiveDevicePixelRatio);
-    setStatus("ready", "Talk-ready PNG exported", `${layout.panelCount} panel${layout.panelCount === 1 ? "" : "s"} · fixed 2-column sheet.`);
+    setStatus("ready", "300-DPI PNG exported", `Saved crisp publication ${lens} plate.`);
   } catch (error) {
     setStatus("error", "PNG export failed", error.message || String(error));
+  }
+}
+
+async function copyActivePlot() {
+  if (!workerReady || loadingDataset || reportCapturing) return;
+  const missingScope = missingProductForExport();
+  if (missingScope) {
+    clearTimeout(computeTimer);
+    scheduledScope = null;
+    if (byId("copy-plot-button")) byId("copy-plot-button").disabled = true;
+    setStatus("working", "Preparing figure for clipboard", "Calculating the active view before copying the PNG.");
+    copyRequestId = queueCompute(missingScope, {quiet: true});
+    return;
+  }
+
+  const lens = currentView === "compare" ? "overview-2x2" : currentView;
+  const fallbackName = `daarideepa-${lens}-${new Date().toISOString().slice(0, 10)}.png`;
+  try {
+    const url = await captureActivePlotDataUrl();
+    if (!url) throw new Error("Open a rendered plot before copying it.");
+    const res = await writePngDataUrlToClipboard(url, fallbackName);
+    if (res.mode === "clipboard") {
+      setStatus("ready", "Copied PNG to clipboard", `High-DPI ${lens} figure ready to paste into Keynote, PowerPoint, BioRender, or Illustrator.`);
+      showTransientToast("Copied high-DPI PNG", `Ready to paste (${lens}).`);
+    } else {
+      setStatus("ready", "Clipboard unavailable · PNG downloaded", `Downloaded ${fallbackName} (${res.reason}).`);
+      showTransientToast("Clipboard unavailable · PNG saved", fallbackName);
+    }
+  } catch (error) {
+    setStatus("error", "Copy figure failed", error.message || String(error));
   }
 }
 
@@ -2334,7 +2421,13 @@ function applyRecipeControls(recipe) {
   renderDisplayLabels();
   renderPanelOrder(panelOrders[byId("group-by").value] || []);
   saveMirrorPreferences();
-  trajectoryRenderer?.setLineStyle?.(numberValue("trajectory-width", 1.1), numberValue("trajectory-opacity", 0.5));
+  trajectoryRenderer?.setLineStyle?.(numberValue("trajectory-width", 1.35), numberValue("trajectory-opacity", 0.56));
+  if (byId("figure-preset")) {
+    byId("figure-preset").value = resolveFigurePresetKey(
+      numberValue("trajectory-width", 1.35),
+      numberValue("trajectory-opacity", 0.56),
+    );
+  }
   trajectoryRenderer?.setObservationWindows?.(byId("window-show").checked ? observationWindows() : []);
   for (const renderer of spatialRenderers) renderer.setMarginalsVisible?.(byId("show-marginals").checked);
   applyHeatmapVisuals();
@@ -2417,6 +2510,7 @@ async function runReportCapture() {
       products,
       lastSummary,
       currentRecipe,
+      uiStore,
       trajectoryRenderer,
       heatmapRenderer,
       directionRenderer,
@@ -2715,20 +2809,196 @@ function setCurtainPalette(open) {
 }
 
 function setCleanMode(enabled) {
-  shell.classList.toggle("clean-mode", enabled);
-  byId("clean-button").textContent = shell.classList.contains("clean-mode") ? "Full view" : "Clean view";
-  byId("rail-clean-button")?.classList.toggle("active", enabled);
-  for (const renderer of spatialRenderers) renderer.setCleanMode?.(enabled);
+  const next = Boolean(enabled);
+  shell.classList.toggle("clean-mode", next);
+  document.body.classList.toggle("clean-mode", next);
+  if (next) {
+    if (byId("source-popover")) byId("source-popover").open = false;
+    setCurtainPalette(false);
+    for (const details of document.querySelectorAll(".context-settings[open]")) details.open = false;
+  }
+  byId("clean-button").textContent = next ? "Full view" : "Clean view";
+  byId("rail-clean-button")?.classList.toggle("active", next);
+  for (const renderer of spatialRenderers) renderer.setCleanMode?.(next);
+  redrawCharts(true);
   requestAnimationFrame(() => requestAnimationFrame(redrawForPixelRatio));
 }
 
+function activeSpatialRenderer() {
+  const byView = {
+    trajectory: trajectoryRenderer,
+    occupancy: heatmapRenderer,
+    direction: directionRenderer,
+    transitions: transitionRenderer,
+    compare: trajectoryRenderer,
+  }[currentView];
+  if (byView?.data) return byView;
+  return spatialRenderers.find(item => item?.data) || trajectoryRenderer;
+}
+
+let viewportAnimFrame = null;
+function animateSpatialViewTo(renderer, targetView, durationMs = 140) {
+  if (!renderer || !targetView) return;
+  if (viewportAnimFrame) {
+    cancelAnimationFrame(viewportAnimFrame);
+    viewportAnimFrame = null;
+  }
+  if (typeof renderer.animateToView === "function") {
+    renderer.animateToView(targetView, durationMs, true);
+    return;
+  }
+  const startView = renderer.view ? {...renderer.view} : null;
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  if (!startView || reduced || typeof requestAnimationFrame !== "function") {
+    renderer.setView?.(targetView, true);
+    return;
+  }
+  const interp = t => ({
+    xmin: startView.xmin + (targetView.xmin - startView.xmin) * t,
+    xmax: startView.xmax + (targetView.xmax - startView.xmax) * t,
+    zmin: startView.zmin + (targetView.zmin - startView.zmin) * t,
+    zmax: startView.zmax + (targetView.zmax - startView.zmax) * t,
+  });
+  renderer.setView?.(interp(0.24), true);
+  const startAt = performance.now();
+  const tick = now => {
+    const raw = Math.min(1, Math.max(0, (now - startAt) / Math.max(16, durationMs)));
+    const eased = 1 - ((1 - raw) ** 3);
+    const blended = 0.24 + 0.76 * eased;
+    renderer.setView?.(raw >= 1 ? targetView : interp(blended), true);
+    if (raw < 1) viewportAnimFrame = requestAnimationFrame(tick);
+    else viewportAnimFrame = null;
+  };
+  viewportAnimFrame = requestAnimationFrame(tick);
+}
+
+function zoomActiveSpatial(zoomIn = true) {
+  const renderer = activeSpatialRenderer();
+  if (!renderer?.data || !renderer.view) return false;
+  const factor = zoomIn ? 1.25 : 1 / 1.25;
+  if (typeof renderer.zoomBy === "function") {
+    renderer.zoomBy(factor);
+    return true;
+  }
+  const v = renderer.view;
+  const cx = (v.xmin + v.xmax) / 2;
+  const cz = (v.zmin + v.zmax) / 2;
+  const baseBounds = SpatialModule.squareBounds?.(renderer.data.bounds) || v;
+  const baseSpanX = Math.max(1e-6, baseBounds.xmax - baseBounds.xmin);
+  const nextSpanX = Math.max(baseSpanX / 60, Math.min(baseSpanX * 8, (v.xmax - v.xmin) / factor));
+  const nextSpanZ = Math.max(baseSpanX / 60, Math.min(baseSpanX * 8, (v.zmax - v.zmin) / factor));
+  animateSpatialViewTo(renderer, {
+    xmin: cx - nextSpanX / 2,
+    xmax: cx + nextSpanX / 2,
+    zmin: cz - nextSpanZ / 2,
+    zmax: cz + nextSpanZ / 2,
+  });
+  return true;
+}
+
+function panActiveSpatial(fracX = 0, fracZ = 0) {
+  const renderer = activeSpatialRenderer();
+  if (!renderer?.data || !renderer.view) return false;
+  if (typeof renderer.panByFraction === "function") {
+    renderer.panByFraction(fracX, fracZ);
+    return true;
+  }
+  const pane = renderer.paneFor?.(0);
+  const shown = (pane && SpatialModule.equalScaleView)
+    ? SpatialModule.equalScaleView(renderer.view, pane)
+    : renderer.view;
+  const dx = fracX * (shown.xmax - shown.xmin);
+  const dz = fracZ * (shown.zmax - shown.zmin);
+  const v = renderer.view;
+  animateSpatialViewTo(renderer, {
+    xmin: v.xmin + dx,
+    xmax: v.xmax + dx,
+    zmin: v.zmin + dz,
+    zmax: v.zmax + dz,
+  });
+  return true;
+}
+
 function resetSpatialView() {
-  const renderer = spatialRenderers.find(item => item.data && item.host.closest(".lens-panel")?.classList.contains("active"))
-    || spatialRenderers.find(item => item.data)
-    || trajectoryRenderer;
-  renderer?.resetView?.(true);
+  const renderer = activeSpatialRenderer();
+  if (renderer?.data?.bounds) {
+    if (typeof renderer.animateToView === "function") {
+      renderer.animateToView(SpatialModule.squareBounds(renderer.data.bounds), 140, true);
+    } else if (renderer.view && SpatialModule.squareBounds) {
+      animateSpatialViewTo(renderer, SpatialModule.squareBounds(renderer.data.bounds));
+    } else {
+      renderer.resetView?.(true);
+    }
+  } else {
+    renderer?.resetView?.(true);
+  }
+  for (const chart of allChartRenderers()) {
+    chart._yZoomState = [];
+    if (typeof chart.resetZoom === "function") chart.resetZoom();
+    else {
+      chart.chart?.dispatchAction?.({type: "restore"});
+      if (chart.data) chart.draw?.(false);
+    }
+  }
   if (liveMode) liveViewFixed = false;
   recipeViewportPending = false;
+}
+
+function applyFigurePreset(presetKey, {announce = false, persist = true} = {}) {
+  const preset = FIGURE_STYLE_PRESETS[presetKey];
+  if (!preset) return false;
+  if (byId("figure-preset")) byId("figure-preset").value = preset.key;
+  if (byId("trajectory-width")) byId("trajectory-width").value = preset.width;
+  if (byId("trajectory-opacity")) byId("trajectory-opacity").value = preset.opacity;
+  trajectoryRenderer?.setLineStyle?.(preset.width, preset.opacity);
+  for (const r of spatialRenderers) r?.setFigurePreset?.(preset.key, preset);
+  syncQuickPills();
+  if (persist) persistState();
+  if (announce) {
+    showTransientToast(
+      `Style preset · ${preset.label}`,
+      `Line width ${preset.width.toFixed(2)} · opacity ${preset.opacity.toFixed(2)}`,
+    );
+  }
+  return true;
+}
+
+function cycleFigurePreset() {
+  const current = resolveFigurePresetKey(
+    numberValue("trajectory-width", 1.35),
+    numberValue("trajectory-opacity", 0.56),
+  );
+  const idx = FIGURE_PRESET_ORDER.indexOf(current);
+  const nextKey = FIGURE_PRESET_ORDER[(idx + 1) % FIGURE_PRESET_ORDER.length];
+  return applyFigurePreset(nextKey, {announce: true, persist: true});
+}
+
+function toggleSpatialGrid() {
+  const gridBox = byId("spatial-grid") || byId("show-grid");
+  if (!gridBox) return;
+  gridBox.checked = !gridBox.checked;
+  gridBox.dispatchEvent(new Event("change", {bubbles: true}));
+  showTransientToast(gridBox.checked ? "Spatial grid shown" : "Spatial grid hidden", "Shortcut G");
+}
+
+function toggleTargetRings() {
+  const roiBox = byId("roi-show");
+  if (!roiBox) return;
+  roiBox.checked = !roiBox.checked;
+  roiBox.dispatchEvent(new Event("change", {bubbles: true}));
+  showTransientToast(roiBox.checked ? "Target ROI rings shown" : "Target ROI rings hidden", "Shortcut B");
+}
+
+function toggleStatsUnit() {
+  const unitSel = byId("stats-unit");
+  if (!unitSel) return;
+  unitSel.value = unitSel.value === "animal" ? "trial" : "animal";
+  unitSel.dispatchEvent(new Event("change", {bubbles: true}));
+  syncQuickPills();
+  showTransientToast(
+    unitSel.value === "animal" ? "Unit · Animal (mean per fly@VR)" : "Unit · Trial (segment)",
+    "Refreshing circular & metric inference (U)",
+  );
 }
 
 const commandPalette = mountCommandPalette({
@@ -2760,8 +3030,15 @@ const commandPalette = mountCommandPalette({
   soloAnimalByIndex,
   downloadActivePlot: () => void downloadActivePlot(),
   downloadActiveSvg,
+  copyActivePlot: () => void copyActivePlot(),
   exportNativeReport: () => void exportNativeReport(),
   openSourceBrowser: () => sourceBrowser.openSourceBrowser(),
+  zoomSpatialBy: zoomIn => zoomActiveSpatial(zoomIn),
+  toggleGrid: toggleSpatialGrid,
+  toggleTargetRings,
+  cycleFigurePreset,
+  applyFigurePreset: key => applyFigurePreset(key, {announce: true, persist: true}),
+  toggleStatsUnit,
 });
 
 // Wire top-level UI events
@@ -2794,6 +3071,7 @@ byId("clean-exit").addEventListener("click", () => setCleanMode(false));
 byId("export-button").addEventListener("click", exportNativeReport);
 byId("download-choice-button").addEventListener("click", exportChoiceCounts);
 byId("download-plot-button").addEventListener("click", () => void downloadActivePlot());
+byId("copy-plot-button")?.addEventListener("click", () => void copyActivePlot());
 byId("download-svg-button")?.addEventListener("click", downloadActiveSvg);
 
 byId("recipe-capture").addEventListener("click", captureRecipe);
@@ -2860,6 +3138,8 @@ document.addEventListener("keydown", event => {
     return;
   }
 
+  const typingTarget = event.target?.closest?.('input, select, textarea, [contenteditable="true"], [contenteditable=""]');
+
   if (event.key === "Escape") {
     if (commandPalette.isCmdkOpen()) { event.preventDefault(); commandPalette.closeCmdk(); return; }
     if (commandPalette.isShortcutsOpen()) { event.preventDefault(); commandPalette.closeShortcuts(); return; }
@@ -2867,29 +3147,111 @@ document.addEventListener("keydown", event => {
     if (!byId("curtain-palette")?.hidden) { event.preventDefault(); setCurtainPalette(false); return; }
     const openContext = document.querySelector(".context-settings[open]");
     if (openContext) { event.preventDefault(); openContext.open = false; return; }
+    if (typingTarget) { event.preventDefault(); typingTarget.blur?.(); return; }
     if (shell.classList.contains("clean-mode")) { event.preventDefault(); setCleanMode(false); return; }
     if (!byId("pinned-inspector")?.hidden) { event.preventDefault(); inspectorTable.closePinnedTrial(); return; }
+    if (transitionSelectionActive) { event.preventDefault(); clearTransitionSelection(); return; }
     if (uiStore.soloSegment != null) { event.preventDefault(); inspectorTable.clearSoloSegment(); return; }
     return;
   }
 
-  if (event.target.closest('input, select, textarea, [contenteditable="true"]') || event.metaKey || event.ctrlKey || event.altKey) {
+  if (typingTarget) return;
+
+  const spatialViews = ["trajectory", "occupancy", "direction", "polar", "transitions", "compare"];
+
+  // Alt+1..Alt+6 switches directly to Spatial Layers (Paths..Overview 2×2);
+  // when focus is specifically on #sidebar-tabs, Alt+1..3 switches sidebar tabs.
+  if (event.altKey && !event.metaKey && !event.ctrlKey) {
+    const digit = /^[1-6]$/.test(event.key)
+      ? Number(event.key)
+      : (/^Digit([1-6])$/.test(event.code || "") ? Number(event.code.slice(5)) : 0);
+    if (digit >= 1 && digit <= 3 && (event.shiftKey || event.target?.closest?.("#sidebar-tabs"))) {
+      event.preventDefault();
+      const tabOrder = ["subset", "filters", "style"];
+      setSidebarTab(byId, tabOrder[digit - 1], true);
+      return;
+    }
+    if (!event.shiftKey && digit >= 1 && digit <= 6) {
+      event.preventDefault();
+      setDashboardView(spatialViews[digit - 1]);
+      return;
+    }
     return;
   }
 
-  if (event.key === "/") {
+  if (event.metaKey || event.ctrlKey) return;
+
+  if (!event.shiftKey && event.key === "/") {
     event.preventDefault();
     commandPalette.openCmdk();
     return;
   }
-  if (event.key === "?") {
+  if (event.key === "?" || (event.shiftKey && event.code === "Slash")) {
     event.preventDefault();
     if (commandPalette.isShortcutsOpen()) commandPalette.closeShortcuts();
     else commandPalette.openShortcuts();
     return;
   }
 
+  // Smooth Zoom (+ / = and - / _)
+  if (event.key === "+" || event.key === "=") {
+    if (zoomActiveSpatial(true)) event.preventDefault();
+    return;
+  }
+  if (!event.shiftKey && (event.key === "-" || event.key === "_")) {
+    if (zoomActiveSpatial(false)) event.preventDefault();
+    return;
+  }
+
+  // Smooth 15% Pan (Shift + Arrow keys)
+  if (event.shiftKey && event.key.startsWith("Arrow") && spatialViews.includes(currentView)) {
+    const panMap = {
+      ArrowLeft: [-0.15, 0],
+      ArrowRight: [0.15, 0],
+      ArrowUp: [0, 0.15],
+      ArrowDown: [0, -0.15],
+    }[event.key];
+    if (panMap && panActiveSpatial(panMap[0], panMap[1])) {
+      event.preventDefault();
+    }
+    return;
+  }
+
+  // Sibling experiment folder stepper (Shift+[ / Shift+])
+  if (event.key === "{" || (event.shiftKey && event.code === "BracketLeft")) {
+    if (sourceBrowser.stepSibling(-1)) event.preventDefault();
+    return;
+  }
+  if (event.key === "}" || (event.shiftKey && event.code === "BracketRight")) {
+    if (sourceBrowser.stepSibling(1)) event.preventDefault();
+    return;
+  }
+
   const lower = event.key.toLowerCase();
+
+  // Shift+ letter shortcuts: Shift+B (Source browser), Shift+C (Copy PNG), Shift+E (HTML Report)
+  if (event.shiftKey) {
+    if (lower === "b") {
+      event.preventDefault();
+      const pop = byId("source-popover");
+      if (pop?.open) pop.open = false;
+      else sourceBrowser.openSourceBrowser();
+      return;
+    }
+    if (lower === "c") {
+      event.preventDefault();
+      void copyActivePlot();
+      return;
+    }
+    if (lower === "e") {
+      event.preventDefault();
+      void exportNativeReport();
+      return;
+    }
+    return;
+  }
+
+  // Unshifted shortcuts
   if (lower === "f") {
     event.preventDefault();
     toggleSidebar();
@@ -2904,17 +3266,20 @@ document.addEventListener("keydown", event => {
     }
     return;
   }
-  if (event.key === " " && !event.target.closest("button, summary, a")) {
+  if (event.key === "0" || lower === "r") {
+    event.preventDefault();
+    resetSpatialView();
+    return;
+  }
+  if (event.key === " " && !event.target?.closest?.("button, summary, a")) {
     event.preventDefault();
     playback.togglePlayback();
     return;
   }
-  if ((event.key === "{" || (event.shiftKey && event.code === "BracketLeft"))) {
-    if (sourceBrowser.stepSibling(-1)) event.preventDefault();
-    return;
-  }
-  if ((event.key === "}" || (event.shiftKey && event.code === "BracketRight"))) {
-    if (sourceBrowser.stepSibling(1)) event.preventDefault();
+  if (event.key === "," || event.key === ".") {
+    if (playback.stepPlaybackByFraction(event.key === "." ? 0.02 : -0.02)) {
+      event.preventDefault();
+    }
     return;
   }
   if (event.key === "[" || event.key === "]") {
@@ -2922,9 +3287,24 @@ document.addEventListener("keydown", event => {
     playback.stepPlaybackSegment(event.key === "]" ? 1 : -1);
     return;
   }
-  if (lower === "r") {
+  if (lower === "g") {
     event.preventDefault();
-    resetSpatialView();
+    toggleSpatialGrid();
+    return;
+  }
+  if (lower === "b") {
+    event.preventDefault();
+    toggleTargetRings();
+    return;
+  }
+  if (lower === "l") {
+    event.preventDefault();
+    cycleFigurePreset();
+    return;
+  }
+  if (lower === "u") {
+    event.preventDefault();
+    toggleStatsUnit();
     return;
   }
   if (lower === "c") {
@@ -2946,8 +3326,17 @@ document.addEventListener("keydown", event => {
     }
     return;
   }
+  if (lower === "p") {
+    event.preventDefault();
+    void downloadActivePlot();
+    return;
+  }
+  if (lower === "s") {
+    event.preventDefault();
+    downloadActiveSvg();
+    return;
+  }
 
-  const spatialViews = ["trajectory", "occupancy", "direction", "polar", "transitions", "compare"];
   if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && spatialViews.includes(currentView)) {
     event.preventDefault();
     const delta = event.key === "ArrowRight" ? 1 : -1;
@@ -3064,9 +3453,18 @@ for (const id of [
     persistState();
   });
 }
+byId("figure-preset")?.addEventListener("change", () => {
+  applyFigurePreset(byId("figure-preset").value, {announce: true, persist: true});
+});
 for (const id of ["trajectory-width", "trajectory-opacity"]) {
   byId(id).addEventListener("input", () => {
-    trajectoryRenderer?.setLineStyle?.(numberValue("trajectory-width", 1.1), numberValue("trajectory-opacity", 0.5));
+    const w = numberValue("trajectory-width", 1.35);
+    const o = numberValue("trajectory-opacity", 0.56);
+    trajectoryRenderer?.setLineStyle?.(w, o);
+    if (byId("figure-preset")) {
+      byId("figure-preset").value = resolveFigurePresetKey(w, o);
+      syncQuickPills();
+    }
     persistState();
   });
 }

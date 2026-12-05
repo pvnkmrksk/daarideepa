@@ -14,7 +14,7 @@ export const RANGE_IDS = {
 };
 
 export const RECIPE_VISUAL_IDS = [
-  "trajectory-width", "trajectory-opacity", "heat-metric", "heat-scale",
+  "figure-preset", "trajectory-width", "trajectory-opacity", "heat-metric", "heat-scale",
   "heat-range-mode", "heat-cmin", "heat-cmax", "flow-metric",
   "flow-range-mode", "flow-cmin", "flow-cmax", "particle-rate",
   "trail-length", "flow-speed", "flow-variability", "flow-color-mode",
@@ -250,6 +250,7 @@ export function persistUrlState(ctx, state) {
   if (state.excludedSegments?.length) params.set("excl", JSON.stringify(state.excludedSegments));
   else params.delete("excl");
 
+  if (byId("figure-preset")?.value) params.set("fpreset", byId("figure-preset").value);
   params.set("tw", byId("trajectory-width").value);
   params.set("topacity", byId("trajectory-opacity").value);
   params.set("hmetric", byId("heat-metric").value);
