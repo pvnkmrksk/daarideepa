@@ -18,7 +18,7 @@ export class HeatmapRenderer extends CanvasSpatialRenderer {
   rightReserve() {
     // Dock one shared colorbar + KDE profile in a dedicated right gutter so it
     // never overlaps right-side target rings inside spatial panes.
-    return this.cleanMode ? 0 : 56;
+    return this.cleanMode ? 0 : 68;
   }
   setMetricScale(metric, scale, clipMode = this.clipMode,
                  clipMin = this.clipMin, clipMax = this.clipMax) {
@@ -133,13 +133,18 @@ export class HeatmapRenderer extends CanvasSpatialRenderer {
     if (this.cleanMode || !this.valueRange) return;
     const pane = this.pane(0, layout);
     const gutterLeft = layout.cols * layout.cellW;
+    const {lo, hi} = this.valueRange;
+    const mid = this.scale === "log"
+      ? Math.expm1((Math.log1p(Math.max(0, lo)) + Math.log1p(Math.max(0, hi))) * .5)
+      : (lo + hi) * .5;
     drawSequentialColorbar(this.ctx, pane, {
-      lo: this.valueRange.lo,
-      hi: this.valueRange.hi,
+      lo,
+      mid,
+      hi,
       integer: false,
       title: this.colorbarTitle(),
     }, {
-      x: gutterLeft + 18,
+      x: gutterLeft + 26,
       y: pane.top + 8,
       density: this.valueDensity,
       densityWidth: 12,
@@ -239,16 +244,15 @@ export class TransitionRenderer extends HeatmapRenderer {
     const layout = this.layout();
     const overlayActive = this.overlaySegments.size && this.trajectoryOverlay?.vertices;
     if (overlayActive) {
-      this.ctx.save(); this.ctx.fillStyle = "rgba(255,255,255,.98)";
-      for (let panel = 0; panel < this.data.panelCount; panel += 1) {
-        const pane = this.pane(panel, layout);
-        this.ctx.fillRect(pane.left, pane.top, pane.width, pane.height);
-      }
+      this.ctx.save();
+      this.ctx.fillStyle = "#ffffff";
+      this.ctx.fillRect(0, 0, this.width, this.height);
       this.ctx.restore();
       const trajectory = this.trajectoryOverlay;
       this.ctx.save();
       this.ctx.lineWidth = this.visualOptions.pathWidth;
       this.ctx.lineCap = "round";
+      this.ctx.lineJoin = "round";
       this.ctx.strokeStyle = `rgba(20,42,37,${this.visualOptions.pathOpacity})`;
       for (let link = 0; link < trajectory.links; link += 1) {
         const segment = trajectory.segments[link * 2];
@@ -264,6 +268,7 @@ export class TransitionRenderer extends HeatmapRenderer {
         this.ctx.restore();
       }
       this.ctx.restore();
+      this.drawDockedColorbar(layout);
     }
     if (this.selectedCell) {
       const worldX0 = this.data.x0 + this.selectedCell.ix * this.data.bin;
@@ -431,12 +436,15 @@ export class DirectionRenderer extends CanvasSpatialRenderer {
     this._resetParticles();
     this.draw();
   }
-  setView(view, notify = false) {
+  _applyView(view, notify = false) {
     this.pauseAnimation(190);
-    super.setView(view, notify);
+    super._applyView(view, notify);
   }
   pauseAnimation(delay = 190) {
-    this._pausedUntil = performance.now() + delay;
+    const now = typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+    this._pausedUntil = now + delay;
     this._particleTime = 0;
     clearTimeout(this._resumeTimer);
     if (this.particleCtx) this.particleCtx.clearRect(0, 0, this.width, this.height);
@@ -492,7 +500,7 @@ export class DirectionRenderer extends CanvasSpatialRenderer {
   resize() {
     super.resize();
     if (this.particleCanvas) {
-      this.particleDpr = setupCanvas(this.particleCanvas, this.width, this.height);
+      this.particleDpr = setupCanvas(this.particleCanvas, this.width, this.height, this._dprOverride);
       this.particleCtx.setTransform(this.particleDpr, 0, 0, this.particleDpr, 0, 0);
       this.particleCtx.clearRect(0, 0, this.width, this.height);
       this._resetParticles();

@@ -1,46 +1,105 @@
 import {
   CATEGORY_COLORS, NATIVE_PALETTE, displayUnits, effectiveDevicePixelRatio,
   equalScaleView, formatNumber, formatPhysical, formatTick, niceScaleDistance,
-  niceTicks, panelLayout, panelPane, sequentialColor, squareBounds,
+  niceTicks, panelLayout, panelPane, sequentialColor, spatialAxisLabels,
+  squareBounds, subplotTag,
 } from "./palette_units.js";
 
-export function setupCanvas(canvas, width, height) {
-  const dpr = effectiveDevicePixelRatio();
+function measureTextWidth(ctx, text, charPx = 6.2) {
+  const measured = ctx.measureText?.(text)?.width;
+  return Number.isFinite(measured) ? measured : String(text).length * charPx;
+}
+
+function nowClock() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+export function setupCanvas(canvas, width, height, scaleOverride = null) {
+  const dpr = Number.isFinite(scaleOverride) && scaleOverride > 0
+    ? Math.min(4, Math.max(1, scaleOverride))
+    : effectiveDevicePixelRatio();
   const w = Math.max(1, Math.round(width * dpr));
   const h = Math.max(1, Math.round(height * dpr));
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
   }
-  canvas.style.width = `${width}px`;
-  canvas.style.height = `${height}px`;
+  if (canvas.style) {
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+  }
   return dpr;
 }
 
 export function drawSequentialColorbar(ctx, pane, scale, options = {}) {
   if (!scale || !Number.isFinite(scale.lo) || !Number.isFinite(scale.hi)) return;
-  const barW = 7, barH = Math.min(90, Math.max(48, pane.height * .2));
-  const bx = options.x ?? (pane.right - (options.offsetX ?? 27));
-  const by = options.y ?? (pane.top + (options.offsetY ?? 8));
-  const gradient = ctx.createLinearGradient(0, by + barH, 0, by);
-  for (let stop = 0; stop <= 1; stop += .2) gradient.addColorStop(stop, sequentialColor(stop));
-  ctx.save();
-  ctx.fillStyle = gradient;
-  ctx.fillRect(bx, by, barW, barH);
-  ctx.strokeStyle = "rgba(25,45,40,.25)";
-  ctx.strokeRect(bx + .5, by + .5, barW - 1, barH - 1);
+  const barW = 9, barH = Math.min(108, Math.max(54, pane.height * .26));
+  const bx = options.x ?? (pane.right - (options.offsetX ?? 30));
+  const by = options.y ?? (pane.top + (options.offsetY ?? 10));
+  const mid = Number.isFinite(scale.mid) ? scale.mid : (scale.lo + scale.hi) * .5;
   const label = value => scale.integer
     ? String(Math.round(value))
     : formatNumber(value, Math.abs(scale.hi - scale.lo) >= 10 ? 0 : 1);
-  ctx.fillStyle = "#44514d";
-  ctx.font = "700 8px Inter, system-ui";
+  const hiLabel = label(scale.hi);
+  const midLabel = label(mid);
+  const loLabel = label(scale.lo);
+  ctx.save();
+  ctx.font = "500 10px Inter, -apple-system, system-ui, sans-serif";
+  ctx.fontVariantNumeric = "tabular-nums";
+  if (options.backdrop) {
+    const labelW = Math.max(
+      measureTextWidth(ctx, hiLabel, 5.8),
+      measureTextWidth(ctx, midLabel, 5.8),
+      measureTextWidth(ctx, loLabel, 5.8),
+    );
+    const rightExtra = (options.density?.length ? (options.densityWidth ?? 12) + 4 : 0) + (scale.title ? 18 : 5);
+    const cardLeft = bx - labelW - 11;
+    const cardTop = by - 6;
+    const cardWidth = labelW + 11 + barW + rightExtra;
+    const cardHeight = barH + 12;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.90)";
+    ctx.fillRect(cardLeft, cardTop, cardWidth, cardHeight);
+    ctx.strokeStyle = "rgba(28, 42, 38, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cardLeft, cardTop, cardWidth, cardHeight);
+  }
+  const gradient = ctx.createLinearGradient(0, by + barH, 0, by);
+  for (let step = 0; step <= 16; step += 1) {
+    const stop = step / 16;
+    gradient.addColorStop(stop, sequentialColor(stop));
+  }
+  ctx.fillStyle = gradient;
+  ctx.fillRect(bx, by, barW, barH);
+  ctx.strokeStyle = "rgba(28, 42, 38, 0.34)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bx, by, barW, barH);
+
+  // Outward min / mid / max tick marks along left edge of colorbar
+  ctx.strokeStyle = "#334742";
+  ctx.lineWidth = 1;
+  ctx.lineCap = "butt";
+  for (const ty of [by, by + barH * .5, by + barH]) {
+    ctx.beginPath();
+    ctx.moveTo(bx, ty);
+    ctx.lineTo(bx - 3.5, ty);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = "#283934";
+  ctx.font = "500 10px Inter, -apple-system, system-ui, sans-serif";
+  ctx.fontVariantNumeric = "tabular-nums";
   ctx.textAlign = "right";
   ctx.textBaseline = "top";
-  ctx.fillText(label(scale.hi), bx - 3, by);
+  ctx.fillText(hiLabel, bx - 5.5, by - 1);
+  ctx.textBaseline = "middle";
+  ctx.fillText(midLabel, bx - 5.5, by + barH * .5);
   ctx.textBaseline = "bottom";
-  ctx.fillText(label(scale.lo), bx - 3, by + barH);
+  ctx.fillText(loLabel, bx - 5.5, by + barH + 1);
+
   if (options.density?.length) {
-    const profileX = bx + barW + 2, profileW = options.densityWidth ?? 13;
+    const profileX = bx + barW + 2.5, profileW = options.densityWidth ?? 12;
     ctx.beginPath();
     ctx.moveTo(profileX, by + barH);
     for (let index = 0; index < options.density.length; index += 1) {
@@ -49,21 +108,21 @@ export function drawSequentialColorbar(ctx, pane, scale, options = {}) {
     }
     ctx.lineTo(profileX, by);
     ctx.closePath();
-    ctx.fillStyle = "rgba(13,116,106,.18)";
+    ctx.fillStyle = "rgba(13, 116, 106, 0.18)";
     ctx.fill();
-    ctx.strokeStyle = "rgba(13,116,106,.42)";
-    ctx.lineWidth = .75;
+    ctx.strokeStyle = "rgba(13, 116, 106, 0.46)";
+    ctx.lineWidth = .85;
     ctx.stroke();
   }
   if (scale.title) {
-    const titleX = bx + barW + (options.density?.length ? (options.densityWidth ?? 13) + 10 : 11);
+    const titleX = bx + barW + (options.density?.length ? (options.densityWidth ?? 12) + 11 : 12);
     ctx.save();
     ctx.translate(titleX, by + barH / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = "600 9px Inter, system-ui";
-    ctx.fillStyle = "#5a6561";
+    ctx.font = "600 10.5px Inter, -apple-system, system-ui, sans-serif";
+    ctx.fillStyle = "#283934";
     ctx.fillText(scale.title, 0, 0);
     ctx.restore();
   }
@@ -88,10 +147,16 @@ export function drawPanelChrome(ctx, width, height, data, view, options = {}) {
   const rightReserve = options.rightReserve || 0;
   const rightGutter = options.rightGutter || 0;
   const layout = panelLayout(width, height, count, data?.columns || 0, rightReserve);
+  const isCleanMode = Boolean(
+    options.cleanMode || options.hideTicks
+    || (typeof document !== "undefined" && document.documentElement?.classList?.contains?.("clean-mode")),
+  );
+  const showSubplotTags = Boolean(options.exportMode || isCleanMode) && count > 1;
+  const axisLabels = spatialAxisLabels(data);
   ctx.save();
   for (let panel = 0; panel < count; panel += 1) {
     ctx.save();
-    ctx.font = "600 11px Inter, system-ui, sans-serif";
+    ctx.font = "600 12px Inter, -apple-system, BlinkMacSystemFont, sans-serif";
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
     const pane = panelPane(layout, panel, rightGutter);
@@ -103,58 +168,113 @@ export function drawPanelChrome(ctx, width, height, data, view, options = {}) {
       ctx.save();
       for (const value of xTicks.values) {
         const x = left + (value - shown.xmin) / (shown.xmax - shown.xmin) * pane.width;
-        ctx.strokeStyle = value === 0 ? "rgba(28,58,52,.22)" : "rgba(34,63,57,.075)";
-        ctx.lineWidth = value === 0 ? 1.25 : 1;
+        ctx.strokeStyle = value === 0 ? "rgba(28, 58, 52, 0.20)" : "rgba(34, 63, 57, 0.068)";
+        ctx.lineWidth = value === 0 ? 1.15 : .9;
         ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
       }
       for (const value of zTicks.values) {
         const y = bottom - (value - shown.zmin) / (shown.zmax - shown.zmin) * pane.height;
-        ctx.strokeStyle = value === 0 ? "rgba(28,58,52,.22)" : "rgba(34,63,57,.075)";
-        ctx.lineWidth = value === 0 ? 1.25 : 1;
+        ctx.strokeStyle = value === 0 ? "rgba(28, 58, 52, 0.20)" : "rgba(34, 63, 57, 0.068)";
+        ctx.lineWidth = value === 0 ? 1.15 : .9;
         ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke();
       }
       ctx.restore();
     }
-    ctx.strokeStyle = "rgba(24,34,31,.14)";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(left + .5, top + .5, right - left - 1, bottom - top - 1);
+    ctx.strokeStyle = "rgba(28, 42, 38, 0.32)";
+    ctx.lineWidth = 1.1;
+    ctx.strokeRect(left, top, right - left, bottom - top);
 
-    ctx.fillStyle = "#162420";
-    ctx.font = "600 11px Inter, system-ui, sans-serif";
+    const titleY = Math.max(pane.cellTop + 5, top - 20);
+    let titleX = left;
+    if (showSubplotTags) {
+      const tag = subplotTag(panel);
+      ctx.save();
+      ctx.fillStyle = "#111e1b";
+      ctx.font = "700 13px Inter, -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.textBaseline = "top";
+      ctx.textAlign = "left";
+      ctx.fillText(tag, left, titleY - .5);
+      titleX = left + measureTextWidth(ctx, tag, 7.6) + 7;
+      ctx.restore();
+    }
+
+    ctx.fillStyle = "#111e1b";
+    ctx.font = "600 12px Inter, -apple-system, BlinkMacSystemFont, sans-serif";
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
     const rawTitle = String(data?.panelNames?.[panel] || "All data");
-    const maxTitleChars = Math.max(14, Math.floor((right - left - 52) / 6.3));
-    const title = rawTitle.length > maxTitleChars ? `${rawTitle.slice(0, maxTitleChars - 1)}…` : rawTitle;
-    const titleY = Math.max(pane.cellTop + 3, top - 19);
-    ctx.fillText(title, left + 3, titleY);
     const panelN = data?.panelCounts?.[panel];
-    if (Number.isFinite(panelN)) {
-      const titleW = ctx.measureText(title).width;
+    const nText = Number.isFinite(panelN) ? `n=${panelN.toLocaleString("en-US")}` : "";
+    const nReserve = nText ? measureTextWidth(ctx, nText, 6.2) + 12 : 4;
+    const maxTitleChars = Math.max(12, Math.floor((right - titleX - nReserve) / 6.7));
+    const title = rawTitle.length > maxTitleChars ? `${rawTitle.slice(0, maxTitleChars - 1)}…` : rawTitle;
+    ctx.fillText(title, titleX, titleY);
+    if (nText) {
+      const titleW = measureTextWidth(ctx, title, 6.6);
       ctx.save();
-      ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
-      ctx.fillStyle = "#5f746d";
+      ctx.font = "500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillStyle = "#4c615b";
       ctx.textBaseline = "top";
       ctx.textAlign = "left";
-      ctx.fillText(`n=${panelN.toLocaleString("en-US")}`, left + 3 + titleW + 8, titleY + 1.5);
+      ctx.fillText(nText, titleX + titleW + 8, titleY + 1);
       ctx.restore();
     }
-    if (view && !options.hideTicks) {
+    if (shown && !options.hideTicks) {
       ctx.save();
       const scale = displayUnits.perData;
-      ctx.font = "9px ui-monospace, SFMono-Regular, monospace";
-      ctx.fillStyle = "#7a827e";
+      // Outward 4.5px major tick marks along bottom X-axis and left Z-axis
+      ctx.strokeStyle = "#334742";
+      ctx.lineWidth = 1.1;
+      ctx.lineCap = "butt";
+      for (const value of xTicks.values) {
+        const x = left + (value - shown.xmin) / (shown.xmax - shown.xmin) * pane.width;
+        if (x < left - .5 || x > right + .5) continue;
+        ctx.beginPath(); ctx.moveTo(x, bottom); ctx.lineTo(x, bottom + 4.5); ctx.stroke();
+      }
+      for (const value of zTicks.values) {
+        const y = bottom - (value - shown.zmin) / (shown.zmax - shown.zmin) * pane.height;
+        if (y < top - .5 || y > bottom + .5) continue;
+        ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left - 4.5, y); ctx.stroke();
+      }
+
+      ctx.font = "500 10.5px Inter, -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.fontVariantNumeric = "tabular-nums";
+      ctx.fillStyle = "#283934";
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
       for (const value of xTicks.values) {
         const x = left + (value - shown.xmin) / (shown.xmax - shown.xmin) * pane.width;
-        ctx.fillText(formatTick(value * scale, xTicks.step * scale), x, bottom + 5);
+        if (x < left - .5 || x > right + .5) continue;
+        ctx.fillText(formatTick(value * scale, xTicks.step * scale), x, bottom + 10.5);
       }
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
+      let maxZTickWidth = 0;
       for (const value of zTicks.values) {
         const y = bottom - (value - shown.zmin) / (shown.zmax - shown.zmin) * pane.height;
-        ctx.fillText(formatTick(value * scale, zTicks.step * scale), left - 5, y);
+        if (y < top - .5 || y > bottom + .5) continue;
+        const formatted = formatTick(value * scale, zTicks.step * scale);
+        maxZTickWidth = Math.max(maxZTickWidth, measureTextWidth(ctx, formatted, 6.1));
+        ctx.fillText(formatted, left - 10.5, y);
+      }
+      if (pane.height >= 240) {
+        ctx.font = "500 10.5px Inter, -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = "#283934";
+        if (pane.cellTop + layout.cellH - bottom >= 36) {
+          ctx.textAlign = "center";
+          ctx.textBaseline = "top";
+          ctx.fillText(axisLabels.x, (left + right) * .5, bottom + 24.5);
+        }
+        if (left - pane.cellLeft - 10.5 - maxZTickWidth >= 13) {
+          const zLabelX = Math.max(pane.cellLeft + 10, left - 10.5 - maxZTickWidth - 10);
+          ctx.save();
+          ctx.translate(zLabelX, (top + bottom) * .5);
+          ctx.rotate(-Math.PI / 2);
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(axisLabels.z, 0, 0);
+          ctx.restore();
+        }
       }
       ctx.restore();
     }
@@ -162,17 +282,30 @@ export function drawPanelChrome(ctx, width, height, data, view, options = {}) {
       ctx.save();
       const distance = niceScaleDistance(shown.xmax - shown.xmin);
       const pixels = distance / (shown.xmax - shown.xmin) * pane.width;
-      const x = left + 12, y = bottom - 14;
-      ctx.strokeStyle = "rgba(28,47,43,.82)";
-      ctx.fillStyle = "rgba(28,47,43,.88)";
-      ctx.lineWidth = 2.5;
+      const x = left + 12, y = bottom - 13;
+      const scaleLabel = formatPhysical(distance, distance * displayUnits.perData >= 10 ? 0 : 1);
+      ctx.lineCap = "butt";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.84)";
+      ctx.lineWidth = 4.2;
+      ctx.beginPath(); ctx.moveTo(x - 1, y); ctx.lineTo(x + pixels + 1, y); ctx.stroke();
+      ctx.strokeStyle = "#162420";
+      ctx.lineWidth = 2.2;
       ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + pixels, y); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(x, y - 4); ctx.lineTo(x, y + 4);
-      ctx.moveTo(x + pixels, y - 4); ctx.lineTo(x + pixels, y + 4); ctx.stroke();
-      ctx.font = "700 9px Inter, system-ui, sans-serif";
+      ctx.lineWidth = 1.65;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 4); ctx.lineTo(x, y + 4);
+      ctx.moveTo(x + pixels, y - 4); ctx.lineTo(x + pixels, y + 4);
+      ctx.stroke();
+      ctx.font = "600 10.5px Inter, -apple-system, system-ui, sans-serif";
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
-      ctx.fillText(formatPhysical(distance, distance * displayUnits.perData >= 10 ? 0 : 1), x, y - 5);
+      ctx.lineJoin = "round";
+      ctx.miterLimit = 2;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
+      ctx.lineWidth = 3.2;
+      ctx.strokeText?.(scaleLabel, x, y - 6);
+      ctx.fillStyle = "#162420";
+      ctx.fillText(scaleLabel, x, y - 6);
       ctx.restore();
     }
     ctx.restore();
@@ -471,6 +604,7 @@ export function installSpatialInteraction(renderer, canvas) {
 
   canvas.addEventListener("pointerdown", event => {
     if (!renderer.data || !renderer.view) return;
+    renderer.cancelViewAnimation?.();
     const rect = canvas.getBoundingClientRect();
     if (renderer.isControlOverlay?.(event.clientX - rect.left, event.clientY - rect.top)) return;
     const point = renderer.pixelToWorld(event.clientX - rect.left, event.clientY - rect.top);
@@ -591,6 +725,7 @@ export function installSpatialInteraction(renderer, canvas) {
     const point = renderer.pixelToWorld(event.clientX - rect.left, event.clientY - rect.top);
     if (!point) return;
     event.preventDefault();
+    renderer.cancelViewAnimation?.();
     const factor = Math.exp(Math.max(-700, Math.min(700, event.deltaY)) * .0011);
     const view = renderer.view;
     renderer.setView({
@@ -603,7 +738,7 @@ export function installSpatialInteraction(renderer, canvas) {
   }, {passive: false});
   canvas.addEventListener("dblclick", event => {
     event.preventDefault();
-    renderer.resetView(true);
+    renderer.resetView(true, true);
   });
   canvas.addEventListener("keydown", event => {
     if (!renderer.data?.ringEnabled || !renderer.data?.rings?.length) return;
@@ -625,6 +760,10 @@ export class SpatialBase {
     this.roisVisible = true;
     this.gridVisible = true;
     this.cleanMode = false;
+    this.exportMode = false;
+    this._dprOverride = null;
+    this._viewAnimFrame = null;
+    this._targetView = null;
     this.marginalsVisible = false;
     this.mirrorGuide = null;
   }
@@ -715,15 +854,121 @@ export class SpatialBase {
     else this.draw();
     this.ringMoveHandler?.(index, ring.x, ring.z, final, ring.r);
   }
-  setView(view, notify = false) {
+  _applyView(view, notify = false) {
     if (!view || !Object.values(view).every(Number.isFinite)) return;
     this.view = {...view};
     this.draw();
     if (notify && this.onViewChange) this.onViewChange({...view}, this);
   }
-  resetView(notify = false) {
+  cancelViewAnimation() {
+    if (this._viewAnimFrame != null) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(this._viewAnimFrame);
+      else clearTimeout(this._viewAnimFrame);
+      this._viewAnimFrame = null;
+    }
+    this._targetView = null;
+  }
+  setView(view, notify = false) {
+    if (!view || !Object.values(view).every(Number.isFinite)) return;
+    this.cancelViewAnimation();
+    this._applyView(view, notify);
+  }
+  animateToView(targetView, durationMs = 140, notify = true) {
+    if (!targetView || !Object.values(targetView).every(Number.isFinite)) return null;
+    const goal = {
+      xmin: targetView.xmin,
+      xmax: targetView.xmax,
+      zmin: targetView.zmin,
+      zmax: targetView.zmax,
+    };
+    const reducedMotion = typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && Boolean(window.matchMedia("(prefers-reduced-motion: reduce)")?.matches);
+    const hasRaf = typeof requestAnimationFrame === "function";
+    const duration = Number(durationMs);
+    if (reducedMotion || !hasRaf || !this.view || !(duration > 0)) {
+      this.cancelViewAnimation();
+      this._applyView(goal, notify);
+      return {...goal};
+    }
+    const start = {...this.view};
+    const unchanged = Math.abs(goal.xmin - start.xmin) < 1e-9
+      && Math.abs(goal.xmax - start.xmax) < 1e-9
+      && Math.abs(goal.zmin - start.zmin) < 1e-9
+      && Math.abs(goal.zmax - start.zmax) < 1e-9;
+    if (unchanged) {
+      this.cancelViewAnimation();
+      this._applyView(goal, notify);
+      return {...goal};
+    }
+    this.cancelViewAnimation();
+    this._targetView = {...goal};
+    const startAt = nowClock();
+    this.pauseAnimation?.(duration + 60);
+    const step = frameTime => {
+      if (!this._targetView) return;
+      const now = Number.isFinite(frameTime) && frameTime >= startAt ? frameTime : nowClock();
+      const elapsed = Math.max(0, now - startAt);
+      const t = Math.min(1, elapsed / duration);
+      if (t >= 1) {
+        this._viewAnimFrame = null;
+        this._targetView = null;
+        this._applyView(goal, notify);
+        return;
+      }
+      const ease = 1 - (1 - t) ** 3;
+      this._applyView({
+        xmin: start.xmin + (goal.xmin - start.xmin) * ease,
+        xmax: start.xmax + (goal.xmax - start.xmax) * ease,
+        zmin: start.zmin + (goal.zmin - start.zmin) * ease,
+        zmax: start.zmax + (goal.zmax - start.zmax) * ease,
+      }, notify);
+      this._viewAnimFrame = requestAnimationFrame(step);
+    };
+    this._viewAnimFrame = requestAnimationFrame(step);
+    return {...goal};
+  }
+  zoomBy(factor, anchorX = 0.5, anchorZ = 0.5, animate = true) {
+    const f = Number(factor);
+    if (!Number.isFinite(f) || f <= 0 || !this.view) return null;
+    const base = this._targetView || this.view;
+    const spanX = Math.max(1e-6, base.xmax - base.xmin);
+    const spanZ = Math.max(1e-6, base.zmax - base.zmin);
+    const scale = Math.min(1e7 / Math.max(spanX, spanZ), Math.max(1e-5 / Math.min(spanX, spanZ), 1 / f));
+    const ax = Number.isFinite(anchorX) ? anchorX : 0.5;
+    const az = Number.isFinite(anchorZ) ? anchorZ : 0.5;
+    const wx = base.xmin + ax * spanX;
+    const wz = base.zmin + az * spanZ;
+    const target = {
+      xmin: wx + (base.xmin - wx) * scale,
+      xmax: wx + (base.xmax - wx) * scale,
+      zmin: wz + (base.zmin - wz) * scale,
+      zmax: wz + (base.zmax - wz) * scale,
+    };
+    if (animate) return this.animateToView(target, 140, true);
+    this.setView(target, true);
+    return {...target};
+  }
+  panByFraction(dxFrac, dzFrac, animate = true) {
+    if (!this.view) return null;
+    const base = this._targetView || this.view;
+    const dx = (Number(dxFrac) || 0) * (base.xmax - base.xmin);
+    const dz = (Number(dzFrac) || 0) * (base.zmax - base.zmin);
+    const target = {
+      xmin: base.xmin + dx,
+      xmax: base.xmax + dx,
+      zmin: base.zmin + dz,
+      zmax: base.zmax + dz,
+    };
+    if (animate) return this.animateToView(target, 140, true);
+    this.setView(target, true);
+    return {...target};
+  }
+  resetView(notify = false, animate = true) {
     if (!this.data?.bounds) return;
-    this.setView(squareBounds(this.data.bounds), notify);
+    const target = squareBounds(this.data.bounds);
+    if (animate) this.animateToView(target, 140, notify);
+    else this.setView(target, notify);
   }
   pixelToWorld(px, py) {
     if (!this.data || !this.view) return null;
@@ -755,16 +1000,19 @@ export class CanvasSpatialRenderer extends SpatialBase {
     installSpatialInteraction(this, this.canvas);
     installResize(this);
   }
-  resize() { this.dpr = setupCanvas(this.canvas, this.width, this.height); }
+  resize() { this.dpr = setupCanvas(this.canvas, this.width, this.height, this._dprOverride); }
   setData(data, preserveView = true) {
     this.data = data;
-    if (!preserveView || !this.view) this.view = squareBounds(data.bounds);
+    if (!preserveView || !this.view) {
+      this.cancelViewAnimation();
+      this.view = squareBounds(data.bounds);
+    }
     this.onDataChanged();
     this.draw();
   }
   onDataChanged() {}
   begin() {
-    this.dpr = setupCanvas(this.canvas, this.width, this.height);
+    this.dpr = setupCanvas(this.canvas, this.width, this.height, this._dprOverride);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.ctx.clearRect(0, 0, this.width, this.height);
     this.ctx.fillStyle = "#ffffff";
@@ -787,7 +1035,11 @@ export class CanvasSpatialRenderer extends SpatialBase {
       rightGutter: this.rightGutter(),
     };
     drawPanelChrome(this.ctx, this.width, this.height, this.data, this.view, {
-      ...opts, hideTicks: this.cleanMode, showGrid: this.gridVisible && !this.cleanMode,
+      ...opts,
+      cleanMode: this.cleanMode,
+      exportMode: Boolean(this.exportMode),
+      hideTicks: this.cleanMode,
+      showGrid: this.gridVisible && !this.cleanMode,
       scaleBar: true,
     });
     drawPanelRois(this.ctx, this.width, this.height, this.data, this.view, this.roisVisible, opts);
@@ -795,5 +1047,40 @@ export class CanvasSpatialRenderer extends SpatialBase {
     drawPanelWindows(this.ctx, this.width, this.height, this.data, this.view, opts);
     drawGridMarginals(this.ctx, this.width, this.height, this.data, this.view, this.marginalsVisible, opts);
     drawMirrorGuide(this.ctx, this.width, this.height, this.data, this.view, this.mirrorGuide, opts);
+  }
+  snapshotDataUrl(exportWidth = 1200, exportHeight = 700, {exportScale = 2.5, exportMode = true} = {}) {
+    if (!this.data || !this.canvas) return null;
+    const previousWidth = this.width, previousHeight = this.height;
+    const previousDprOverride = this._dprOverride;
+    const previousExportMode = this.exportMode;
+    exportWidth = Math.max(320, Math.round(Number(exportWidth) || this.width || 1200));
+    exportHeight = Math.max(240, Math.round(Number(exportHeight) || this.height || 700));
+    const rawScale = Number.isFinite(Number(exportScale)) && Number(exportScale) > 0
+      ? Number(exportScale)
+      : effectiveDevicePixelRatio();
+    const targetScale = Math.min(4, Math.max(1, Math.min(rawScale, 4800 / Math.max(exportWidth, exportHeight))));
+    const staged = this.width !== exportWidth || this.height !== exportHeight
+      || this._dprOverride !== targetScale || Boolean(this.exportMode) !== Boolean(exportMode);
+    try {
+      this._dprOverride = targetScale;
+      this.exportMode = Boolean(exportMode);
+      if (staged) {
+        this.width = exportWidth;
+        this.height = exportHeight;
+        this.resize();
+      }
+      this.draw();
+      if (!(this.canvas.width > 0 && this.canvas.height > 0)) return null;
+      return this.canvas.toDataURL("image/png");
+    } finally {
+      this._dprOverride = previousDprOverride;
+      this.exportMode = previousExportMode;
+      if (staged) {
+        this.width = previousWidth;
+        this.height = previousHeight;
+        this.resize();
+        this.draw();
+      }
+    }
   }
 }

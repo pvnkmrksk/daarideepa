@@ -27,8 +27,10 @@ export {
   sequentialColor,
   setDisplayUnits,
   significanceStars,
+  spatialAxisLabels,
   speedUnitLabel,
   squareBounds,
+  subplotTag,
   wrapDeg,
 } from "./spatial/palette_units.js";
 

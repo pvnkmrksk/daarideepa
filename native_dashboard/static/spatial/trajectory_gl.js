@@ -1,7 +1,7 @@
 import {
   NATIVE_PALETTE, NEUTRAL_INDEX, NON_FLYING_COLOR_BIT, NON_FLYING_OPACITY,
-  NON_FLYING_SATURATION, PALETTE_FLOATS, circleEntryFraction, equalScaleView,
-  formatNumber, panelLayout, panelPane, squareBounds,
+  NON_FLYING_SATURATION, PALETTE_FLOATS, circleEntryFraction, effectiveDevicePixelRatio,
+  equalScaleView, formatNumber, panelLayout, panelPane, squareBounds,
 } from "./palette_units.js";
 import {
   SpatialBase, drawCurrentPoses, drawMarginalProfiles, drawMirrorGuide,
@@ -42,9 +42,12 @@ export class TrajectoryRenderer extends SpatialBase {
     this.selectedSegment = -1;
     this.sequentialCodes = null;
     this.sequentialThrough = -1;
-    this.lineWidth = 1.1;
-    this.lineOpacity = .5;
+    this.lineWidth = 1.35;
+    this.lineOpacity = .56;
     this.dimNonFlying = false;
+    this.dpr = effectiveDevicePixelRatio();
+    this._dprOverride = null;
+    this.exportMode = false;
     this._marginalProfiles = null;
     this._initGl();
     installSpatialInteraction(this, this.overlay);
@@ -69,6 +72,7 @@ export class TrajectoryRenderer extends SpatialBase {
       uniform float u_time;
       uniform float u_selected_segment;
       uniform float u_line_width;
+      uniform float u_aa_feather;
       uniform float u_opacity;
       uniform bool u_dim_non_flying;
       uniform sampler2D u_ring_entries;
@@ -78,17 +82,14 @@ export class TrajectoryRenderer extends SpatialBase {
       uniform vec4 u_palette[64];
       out vec4 v_color;
       out float v_inside;
-      out vec2 v_world;
+      out vec2 v_pane_uv;
+      out vec2 v_local;
+      out vec3 v_capsule;
 
-      vec2 worldToClip(vec2 world) {
+      vec2 worldToPixel(vec2 world, vec2 paneOrigin, vec2 paneSize) {
         float ux = (world.x - u_view.x) / (u_view.y - u_view.x);
         float uz = (world.y - u_view.z) / (u_view.w - u_view.z);
-        float col = mod(a_panel, u_grid.x);
-        float row = floor(a_panel / u_grid.x);
-        vec2 cell = u_canvas / u_grid;
-        float px = col * cell.x + u_pane.x + ux * u_pane.z;
-        float py = row * cell.y + u_pane.y + (1.0 - uz) * u_pane.w;
-        return vec2(px / u_canvas.x * 2.0 - 1.0, 1.0 - py / u_canvas.y * 2.0);
+        return paneOrigin + vec2(ux * paneSize.x, (1.0 - uz) * paneSize.y);
       }
 
       void main() {
@@ -98,19 +99,43 @@ export class TrajectoryRenderer extends SpatialBase {
           (u_time - a_time.x) / max(0.000001, a_time.y - a_time.x), 0.0, 1.0
         );
         world1 = mix(world0, world1, fraction);
-        vec2 p0 = worldToClip(world0);
-        vec2 p1 = worldToClip(world1);
-        vec2 directionPx = (p1 - p0) * u_canvas * .5;
-        vec2 normalPx = length(directionPx) > .0001
-          ? normalize(vec2(-directionPx.y, directionPx.x)) * u_line_width * .5
-          : vec2(0.0);
-        vec2 normal = normalPx * 2.0 / u_canvas;
+        float col = mod(a_panel, u_grid.x);
+        float row = floor(a_panel / u_grid.x);
+        vec2 cell = u_canvas / u_grid;
+        vec2 paneOrigin = vec2(col * cell.x + u_pane.x, row * cell.y + u_pane.y);
+        vec2 paneSize = max(vec2(1.0), u_pane.zw);
+
+        vec2 p0Px = worldToPixel(world0, paneOrigin, paneSize);
+        vec2 p1Px = worldToPixel(world1, paneOrigin, paneSize);
+        vec2 directionPx = p1Px - p0Px;
+        float segLen = length(directionPx);
+        vec2 dirUnit = segLen > 0.0001 ? (directionPx / segLen) : vec2(1.0, 0.0);
+        vec2 normalUnit = vec2(-dirUnit.y, dirUnit.x);
+
+        float halfWidth = max(0.35, u_line_width * 0.5);
+        float feather = max(1.0, u_aa_feather);
+        float halfExtent = halfWidth + feather;
+
         int vertex = gl_VertexID % 6;
         bool atEnd = vertex == 2 || vertex == 3 || vertex == 5;
         bool positive = vertex == 1 || vertex == 4 || vertex == 5;
-        vec2 base = atEnd ? p1 : p0;
-        gl_Position = vec4(base + (positive ? normal : -normal), 0.0, 1.0);
-        v_world = atEnd ? world1 : world0;
+        float side = positive ? 1.0 : -1.0;
+        float capSign = atEnd ? 1.0 : -1.0;
+
+        vec2 basePx = atEnd ? p1Px : p0Px;
+        vec2 vertexPx = basePx + dirUnit * (capSign * halfExtent) + normalUnit * (side * halfExtent);
+        gl_Position = vec4(
+          vertexPx.x / u_canvas.x * 2.0 - 1.0,
+          1.0 - vertexPx.y / u_canvas.y * 2.0,
+          0.0,
+          1.0
+        );
+        v_pane_uv = (vertexPx - paneOrigin) / paneSize;
+        float alongPx = (atEnd ? segLen : 0.0) + capSign * halfExtent;
+        float acrossPx = side * halfExtent;
+        v_local = vec2(alongPx / halfWidth, acrossPx / halfWidth);
+        v_capsule = vec3(segLen / halfWidth, halfWidth, feather);
+
         int segmentId = max(0, int(a_segment_id + .5));
         int textureWidth = max(1, int(u_ring_texture_width + .5));
         float ringEntry = texelFetch(
@@ -137,19 +162,29 @@ export class TrajectoryRenderer extends SpatialBase {
       precision highp float;
       in vec4 v_color;
       in float v_inside;
-      in vec2 v_world;
-      uniform vec4 u_view;
+      in vec2 v_pane_uv;
+      in vec2 v_local;
+      in vec3 v_capsule;
       out vec4 outColor;
       void main() {
-        if (v_inside < .5 || v_world.x < u_view.x || v_world.x > u_view.y
-          || v_world.y < u_view.z || v_world.y > u_view.w) discard;
-        outColor = v_color;
+        if (v_inside < .5 || v_pane_uv.x < 0.0 || v_pane_uv.x > 1.0
+          || v_pane_uv.y < 0.0 || v_pane_uv.y > 1.0) discard;
+        float segLenNorm = v_capsule.x;
+        float halfWidth = v_capsule.y;
+        float feather = v_capsule.z;
+        float clampedAlong = clamp(v_local.x, 0.0, segLenNorm);
+        float normDist = length(vec2(v_local.x - clampedAlong, v_local.y));
+        float aaPx = clamp(0.62 + 0.14 * feather, 0.65, 1.2);
+        float aaNorm = aaPx / max(0.35, halfWidth);
+        float coverage = 1.0 - smoothstep(max(0.0, 1.0 - aaNorm), 1.0 + aaNorm, normDist);
+        if (coverage <= 0.004) discard;
+        outColor = vec4(v_color.rgb, v_color.a * coverage);
       }
     `);
     this.uniforms = Object.fromEntries([
       "u_view", "u_grid", "u_canvas", "u_pane", "u_fraction", "u_time",
-      "u_selected_segment", "u_line_width", "u_opacity", "u_dim_non_flying", "u_ring_entries",
-      "u_ring_enabled", "u_ring_context", "u_ring_texture_width", "u_palette[0]",
+      "u_selected_segment", "u_line_width", "u_aa_feather", "u_opacity", "u_dim_non_flying",
+      "u_ring_entries", "u_ring_enabled", "u_ring_context", "u_ring_texture_width", "u_palette[0]",
     ].map(name => [name, gl.getUniformLocation(this.program, name)]));
     gl.useProgram(this.program);
     gl.uniform4fv(this.uniforms["u_palette[0]"], PALETTE_FLOATS);
@@ -374,8 +409,8 @@ export class TrajectoryRenderer extends SpatialBase {
     this.drawGl();
   }
   setLineStyle(width, opacity) {
-    this.lineWidth = Math.max(.5, Math.min(8, Number(width) || 1.1));
-    this.lineOpacity = Math.max(.03, Math.min(1, Number(opacity) || .5));
+    this.lineWidth = Math.max(.5, Math.min(8, Number(width) || 1.35));
+    this.lineOpacity = Math.max(.03, Math.min(1, Number(opacity) || .56));
     this.drawGl();
   }
   setDimNonFlying(enabled, redraw = true) {
@@ -398,16 +433,33 @@ export class TrajectoryRenderer extends SpatialBase {
     this._marginalProfiles = null;
     this._uploadRingEntries(); this.draw();
   }
+  _effectiveDpr() {
+    if (Number.isFinite(this._dprOverride) && this._dprOverride > 0) return this._dprOverride;
+    if (Number.isFinite(this.dpr) && this.dpr > 0) return this.dpr;
+    return effectiveDevicePixelRatio();
+  }
   resize() {
-    const dpr = setupCanvas(this.canvas, this.width, this.height);
-    setupCanvas(this.overlay, this.width, this.height);
-    this.gl.viewport(0, 0, Math.round(this.width * dpr), Math.round(this.height * dpr));
+    const dpr = setupCanvas(this.canvas, this.width, this.height, this._dprOverride);
+    this.dpr = dpr;
+    setupCanvas(this.overlay, this.width, this.height, this._dprOverride);
+    this.gl.viewport(
+      0,
+      0,
+      this.gl.drawingBufferWidth || Math.max(1, Math.round(this.width * dpr)),
+      this.gl.drawingBufferHeight || Math.max(1, Math.round(this.height * dpr)),
+    );
   }
   drawGl() {
     const gl = this.gl;
     gl.clearColor(1, 1, 1, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (!this.data || !this.view || !this.instanceCount) return;
+    const dpr = this._effectiveDpr();
+    const physW = gl.drawingBufferWidth || Math.max(1, Math.round(this.width * dpr));
+    const physH = gl.drawingBufferHeight || Math.max(1, Math.round(this.height * dpr));
+    const scaleX = physW / Math.max(1, this.width);
+    const scaleY = physH / Math.max(1, this.height);
+    const pixelScale = Math.max(1, (scaleX + scaleY) * .5);
     const layout = panelLayout(this.width, this.height, this.data.panelCount, this.data.columns);
     const pane = panelPane(layout, 0);
     const shown = equalScaleView(this.view, pane);
@@ -416,14 +468,20 @@ export class TrajectoryRenderer extends SpatialBase {
     gl.useProgram(this.program);
     gl.uniform4f(this.uniforms.u_view, shown.xmin, shown.xmax, shown.zmin, shown.zmax);
     gl.uniform2f(this.uniforms.u_grid, layout.cols, layout.rows);
-    gl.uniform2f(this.uniforms.u_canvas, this.width, this.height);
-    gl.uniform4f(this.uniforms.u_pane,
-      pane.left - pane.cellLeft, pane.top - pane.cellTop, pane.width, pane.height);
+    gl.uniform2f(this.uniforms.u_canvas, physW, physH);
+    gl.uniform4f(
+      this.uniforms.u_pane,
+      (pane.left - pane.cellLeft) * scaleX,
+      (pane.top - pane.cellTop) * scaleY,
+      pane.width * scaleX,
+      pane.height * scaleY,
+    );
     gl.uniform1f(this.uniforms.u_fraction, this.fraction);
     gl.uniform1f(this.uniforms.u_time, this.timeLimit);
     gl.uniform1f(this.uniforms.u_selected_segment, this.selectedSegment);
-    gl.uniform1f(this.uniforms.u_line_width, this.lineWidth);
-    gl.uniform1f(this.uniforms.u_opacity, this.lineOpacity);
+    gl.uniform1f(this.uniforms.u_line_width, (this.lineWidth ?? 1.35) * pixelScale);
+    gl.uniform1f(this.uniforms.u_aa_feather, 1.0 * pixelScale);
+    gl.uniform1f(this.uniforms.u_opacity, this.lineOpacity ?? .56);
     gl.uniform1i(this.uniforms.u_dim_non_flying, this.dimNonFlying ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.ringTexture);
@@ -434,10 +492,10 @@ export class TrajectoryRenderer extends SpatialBase {
     gl.bindVertexArray(this.vao);
     if (this.futureContext && this.timeLimit < 1e29) {
       gl.uniform1f(this.uniforms.u_time, 1e30);
-      gl.uniform1f(this.uniforms.u_opacity, Math.min(.10, this.lineOpacity * .16));
+      gl.uniform1f(this.uniforms.u_opacity, Math.min(.10, (this.lineOpacity ?? .56) * .16));
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.instanceCount);
       gl.uniform1f(this.uniforms.u_time, this.timeLimit);
-      gl.uniform1f(this.uniforms.u_opacity, this.lineOpacity);
+      gl.uniform1f(this.uniforms.u_opacity, this.lineOpacity ?? .56);
     }
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.instanceCount);
     gl.bindVertexArray(null);
@@ -447,12 +505,15 @@ export class TrajectoryRenderer extends SpatialBase {
     this.drawOverlay();
   }
   drawOverlay() {
-    const dpr = setupCanvas(this.overlay, this.width, this.height);
+    const dpr = setupCanvas(this.overlay, this.width, this.height, this._dprOverride);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.ctx.clearRect(0, 0, this.width, this.height);
     if (this.data) {
       drawPanelChrome(this.ctx, this.width, this.height, this.data, this.view, {
-        hideTicks: this.cleanMode, showGrid: this.gridVisible && !this.cleanMode,
+        cleanMode: this.cleanMode,
+        exportMode: Boolean(this.exportMode),
+        hideTicks: this.cleanMode,
+        showGrid: this.gridVisible && !this.cleanMode,
         scaleBar: true,
       });
       drawPanelRois(this.ctx, this.width, this.height, this.data, this.view, this.roisVisible);
@@ -473,16 +534,16 @@ export class TrajectoryRenderer extends SpatialBase {
         // Draw one clean colorbar on the top-rightmost panel only, below any choice badge.
         const refPanel = Math.min(this.data.panelCount - 1, layout.cols - 1);
         const pane = panelPane(layout, refPanel);
-        const offsetY = panelHasBilateralTargets(this.data, refPanel) ? 28 : 8;
-        drawSequentialColorbar(this.ctx, pane, this.data.colorScale, {offsetY});
+        const offsetY = panelHasBilateralTargets(this.data, refPanel) ? 30 : 10;
+        drawSequentialColorbar(this.ctx, pane, this.data.colorScale, {offsetY, backdrop: true});
       }
       if (!this.cleanMode && this.data.colorBy === "flight") {
         const layout = panelLayout(this.width, this.height, this.data.panelCount, this.data.columns);
         const pane = panelPane(layout, 0);
         this.ctx.save();
-        this.ctx.font = "11px system-ui, sans-serif";
+        this.ctx.font = "11px Inter, -apple-system, system-ui, sans-serif";
         const entries = [[57, "Flying"], [56, "Not flying"], [NEUTRAL_INDEX, "Unmeasured"]];
-        const widths = entries.map(([, label]) => this.ctx.measureText(label).width + 23);
+        const widths = entries.map(([, label]) => (this.ctx.measureText?.(label)?.width || label.length * 6.5) + 23);
         const width = widths.reduce((a, b) => a + b, 0) + 8;
         const stacked = width > pane.width;
         const left = stacked ? pane.left : Math.max(pane.left, pane.right - width);
@@ -506,10 +567,10 @@ export class TrajectoryRenderer extends SpatialBase {
         const pane = panelPane(layout, 0), label = "Muted · not flying";
         const right = pane.right - 6, bottom = pane.bottom - 6;
         this.ctx.save();
-        this.ctx.font = "11px system-ui, sans-serif";
+        this.ctx.font = "11px Inter, -apple-system, system-ui, sans-serif";
         this.ctx.textAlign = "right";
         this.ctx.textBaseline = "bottom";
-        const width = this.ctx.measureText(label).width;
+        const width = this.ctx.measureText?.(label)?.width || label.length * 6.5;
         this.ctx.fillStyle = "rgba(255,255,255,.92)";
         this.ctx.fillRect(right - width - 8, bottom - 16, width + 12, 19);
         this.ctx.fillStyle = "#52645e";
@@ -518,13 +579,25 @@ export class TrajectoryRenderer extends SpatialBase {
       }
     }
   }
-  snapshotDataUrl(exportWidth = 1200, exportHeight = 700) {
+  snapshotDataUrl(exportWidth = 1200, exportHeight = 700, {exportScale = 2.5, exportMode = true} = {}) {
     if (!this.data) return null;
     const previousWidth = this.width, previousHeight = this.height;
+    const previousDprOverride = this._dprOverride;
+    const previousExportMode = this.exportMode;
     exportWidth = Math.max(320, Math.round(Number(exportWidth) || 1200));
     exportHeight = Math.max(240, Math.round(Number(exportHeight) || 700));
-    const staged = this.width !== exportWidth || this.height !== exportHeight;
+    const rawScale = Number.isFinite(Number(exportScale)) && Number(exportScale) > 0
+      ? Number(exportScale)
+      : effectiveDevicePixelRatio();
+    const maxBufferDim = typeof this.gl?.getParameter === "function" && this.gl.MAX_RENDERBUFFER_SIZE
+      ? Math.min(4800, Number(this.gl.getParameter(this.gl.MAX_RENDERBUFFER_SIZE)) || 4800)
+      : 4800;
+    const targetScale = Math.min(4, Math.max(1, Math.min(rawScale, maxBufferDim / Math.max(exportWidth, exportHeight))));
+    const staged = this.width !== exportWidth || this.height !== exportHeight
+      || this._dprOverride !== targetScale || Boolean(this.exportMode) !== Boolean(exportMode);
     try {
+      this._dprOverride = targetScale;
+      this.exportMode = Boolean(exportMode);
       if (staged) {
         this.width = exportWidth; this.height = exportHeight;
         this.resize();
@@ -554,6 +627,8 @@ export class TrajectoryRenderer extends SpatialBase {
       context.drawImage(this.overlay, 0, 0, width, height);
       return output.toDataURL("image/png");
     } finally {
+      this._dprOverride = previousDprOverride;
+      this.exportMode = previousExportMode;
       if (staged) {
         this.width = previousWidth; this.height = previousHeight;
         this.resize(); this.draw();

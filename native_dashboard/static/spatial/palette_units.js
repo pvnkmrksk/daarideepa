@@ -132,6 +132,41 @@ export function speedUnitLabel() {
   return `${displayUnits.name}/s`;
 }
 
+export function spatialAxisLabels(data) {
+  const unit = displayUnits.name || "cm";
+  const formatAxis = (raw, fallbackSymbol) => {
+    const text = typeof raw === "string" ? raw.trim() : "";
+    if (!text) return `${fallbackSymbol} (${unit})`;
+    return text.includes("(") ? text : `${text} (${unit})`;
+  };
+  const custom = data?.axisLabels;
+  const isAltitude = data?.coordinateSpace === "altitude";
+  const defaultX = isAltitude ? "Z" : "X";
+  const defaultZ = isAltitude ? "Y" : "Z";
+  if (Array.isArray(custom)) {
+    return {
+      x: formatAxis(custom[0], defaultX),
+      z: formatAxis(custom[1], defaultZ),
+    };
+  }
+  if (custom && typeof custom === "object") {
+    return {
+      x: formatAxis(custom.x, defaultX),
+      z: formatAxis(custom.z ?? custom.y, defaultZ),
+    };
+  }
+  return {
+    x: `${defaultX} (${unit})`,
+    z: `${defaultZ} (${unit})`,
+  };
+}
+
+export function subplotTag(index) {
+  const n = Math.max(0, Math.trunc(Number(index) || 0));
+  if (n < 26) return String.fromCharCode(97 + n);
+  return `${String.fromCharCode(97 + Math.floor(n / 26) - 1)}${String.fromCharCode(97 + (n % 26))}`;
+}
+
 export function autoColumns(count, requested = 0) {
   if (requested > 0) return Math.max(1, Math.min(4, Math.max(1, count), requested));
   if (count <= 1) return 1;
@@ -253,10 +288,16 @@ export function panelPane(layout, panel, rightGutter = 0) {
   const row = Math.floor(panel / layout.cols);
   const cellLeft = col * layout.cellW;
   const cellTop = row * layout.cellH;
-  const left = cellLeft + Math.max(34, layout.cellW * PANEL_PAD_X);
-  const right = cellLeft + layout.cellW - Math.max(15 + rightGutter, layout.cellW * .025 + rightGutter);
-  const top = cellTop + Math.max(27, layout.cellH * PANEL_PAD_Y * .55);
-  const bottom = cellTop + layout.cellH - Math.max(30, layout.cellH * .045);
+  const roomyX = layout.cellW >= 260;
+  const roomyY = layout.cellH >= 300;
+  const left = cellLeft + (roomyX && roomyY
+    ? Math.max(56, layout.cellW * .056)
+    : Math.max(40, layout.cellW * PANEL_PAD_X));
+  const right = cellLeft + layout.cellW - Math.max(16 + rightGutter, layout.cellW * .026 + rightGutter);
+  const top = cellTop + Math.max(28, layout.cellH * PANEL_PAD_Y * .58);
+  const bottom = cellTop + layout.cellH - (roomyY
+    ? Math.max(42, layout.cellH * .062)
+    : Math.max(30, layout.cellH * .048));
   return {
     left, right: Math.max(left + 2, right), top, bottom: Math.max(top + 2, bottom),
     width: Math.max(2, right - left), height: Math.max(2, bottom - top),
