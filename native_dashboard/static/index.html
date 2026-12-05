@@ -176,14 +176,56 @@
           </div>
         </details>
 
-        <details class="control-card" id="flight-controls" hidden open>
-          <summary>Flight</summary>
+        <details class="control-card flight-card" id="flight-controls" hidden open>
+          <summary>Flight &amp; motivation</summary>
           <div class="control-body two-up">
-            <label class="check span-two" title="Keep the selected colours and mute known non-flying portions."><input id="dim-non-flying" type="checkbox"> Dim non-flying intervals</label>
-            <label class="check span-two"><input id="flight-only" data-scope="full" type="checkbox"> Filter by trial flight time</label>
-            <label>Minimum flying (%)<input id="minimum-flight-percent" data-scope="full" type="number" min="0" max="100" step="1" value="80"></label>
-            <label>Variance override (rad²)<input id="flight-variance-threshold" data-scope="flight" type="number" min="0" step="any" placeholder="Use saved state" aria-describedby="flight-help"></label>
+            <div class="control-subhead span-two"><span>Signal &amp; non-flying intervals</span></div>
+            <label title="Rolling 1 s differential wingbeat variance threshold (rad²). Leave blank for auto/saved flight detection.">Flight threshold (rad²)
+              <input id="flight-variance-threshold" data-scope="full" type="number" min="0" step="any" placeholder="0.01 (auto)" aria-describedby="flight-help">
+            </label>
+            <label title="Choose whether non-flying sections are dimmed on paths, completely removed (masked with polyline breaks), or drawn in full colour.">Non-flying intervals
+              <select id="flight-sample-mode" data-scope="full">
+                <option value="dim" selected>Dim on paths (default)</option>
+                <option value="mask">Remove non-flying sections</option>
+                <option value="full">Keep full colour</option>
+              </select>
+            </label>
             <p class="control-note span-two" id="flight-help"></p>
+
+            <div class="control-subhead span-two"><span>Motivation gates</span><small>0 = unbroken</small></div>
+            <label class="check" title="Keep only trials flying at least Min flight (%) of total segment duration.">
+              <input id="flight-only" data-scope="full" type="checkbox"> Require min trial flight
+            </label>
+            <label title="Minimum percentage of morphologically cleaned flying time required when 'Require min trial flight' is ticked.">Min flight (%)
+              <input id="minimum-flight-percent" data-scope="full" type="number" min="0" max="100" step="1" value="80">
+            </label>
+            <label title="Max flying → stopped transitions inside a trial (0 = continuous unbroken flight; 0%-flying sitting trials are excluded).">Max stops / trial
+              <input id="max-trial-flight-stops" data-scope="full" type="number" min="0" step="1" placeholder="Any">
+            </label>
+            <label title="Max total flight stops across an animal's entire run (fly@VR); excludes unmotivated runs.">Max stops / whole run
+              <input id="max-run-flight-stops" data-scope="full" type="number" min="0" step="1" placeholder="Any">
+            </label>
+            <label title="Max non-flying episodes per trial, including pre-takeoff hesitation and mid-flight stops (0 = flying from t=0 to end).">Max non-flying bouts / trial
+              <input id="max-bout-stops" data-scope="full" type="number" min="0" step="1" placeholder="Any">
+            </label>
+            <label title="Max trials with stops or 0% flight allowed across an animal's entire run (fly@VR).">Max stopped trials / run
+              <input id="max-run-stopped-trials" data-scope="full" type="number" min="0" step="1" placeholder="Any">
+            </label>
+
+            <details class="flight-morphology-details span-two" id="flight-morphology-details" open>
+              <summary title="1-D continuous-time binary Closing (dilate → erode) then Opening (erode → dilate) before counting bouts and stops.">
+                <span>Internal bout debounce (dilate / erode)</span>
+                <small id="flight-debounce-badge">250 / 300 ms</small>
+              </summary>
+              <div class="flight-morphology-body two-up">
+                <label title="Morphological Closing (dilate → erode): fills internal non-flying dropouts shorter than this duration without shifting outer bout edges.">Bridge stop gaps (ms)
+                  <input id="flight-gap-fill-ms" data-scope="full" type="number" min="0" step="25" value="250">
+                </label>
+                <label title="Morphological Opening (erode → dilate): removes isolated start-stop wing twitches shorter than this duration while keeping 100%-flying trials intact.">Min flight bout (ms)
+                  <input id="flight-min-bout-ms" data-scope="full" type="number" min="0" step="25" value="300">
+                </label>
+              </div>
+            </details>
           </div>
         </details>
 

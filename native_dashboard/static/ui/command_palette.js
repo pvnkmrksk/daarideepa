@@ -130,6 +130,93 @@ export function mountCommandPalette(ctx) {
       });
     }
 
+    // 4b. Flight & Motivation quick presets (shown when dataset has flight telemetry)
+    const emitChange = el => {
+      if (!el) return;
+      const evt = typeof Event === "function"
+        ? new Event("change", {bubbles: true})
+        : {type: "change", bubbles: true, target: el};
+      el.dispatchEvent(evt);
+    };
+    const hasFlight = Boolean(header?.flight?.recorded || header?.flight?.variance) && !byId("flight-only")?.disabled;
+    if (hasFlight) {
+      const sampleMode = byId("flight-sample-mode")?.value || "dim";
+      items.push(
+        {
+          group: "Flight & motivation",
+          label: "Filter: Continuous flight only (0 stops/trial)",
+          hint: byId("max-trial-flight-stops")?.value === "0" ? "Active" : "Stops/trial ≤ 0",
+          run: () => {
+            const el = byId("max-trial-flight-stops");
+            if (el) {
+              el.value = "0";
+              emitChange(el);
+            }
+          },
+        },
+        {
+          group: "Flight & motivation",
+          label: "Filter: Mask non-flying sections",
+          hint: sampleMode === "mask" ? "Active" : "Remove stops",
+          run: () => {
+            const el = byId("flight-sample-mode");
+            if (el) {
+              el.value = "mask";
+              emitChange(el);
+            }
+          },
+        },
+        {
+          group: "Flight & motivation",
+          label: "Filter: Dim non-flying sections",
+          hint: sampleMode === "dim" ? "Active" : "Default",
+          run: () => {
+            const el = byId("flight-sample-mode");
+            if (el) {
+              el.value = "dim";
+              emitChange(el);
+            }
+          },
+        },
+        {
+          group: "Flight & motivation",
+          label: "Filter: Strict unbroken trial flight (0 non-flying bouts)",
+          hint: byId("max-bout-stops")?.value === "0" ? "Active" : "Non-flying bouts ≤ 0",
+          run: () => {
+            const el = byId("max-bout-stops");
+            if (el) {
+              el.value = "0";
+              emitChange(el);
+            }
+          },
+        },
+        {
+          group: "Flight & motivation",
+          label: "Filter: Reset flight & motivation gates",
+          hint: "Clear stops/mask",
+          run: () => {
+            if (byId("flight-only")) byId("flight-only").checked = false;
+            for (const id of [
+              "max-trial-flight-stops",
+              "max-run-flight-stops",
+              "max-bout-stops",
+              "max-run-stopped-trials",
+              "flight-variance-threshold",
+            ]) {
+              if (byId(id)) byId(id).value = "";
+            }
+            if (byId("flight-gap-fill-ms")) byId("flight-gap-fill-ms").value = "250";
+            if (byId("flight-min-bout-ms")) byId("flight-min-bout-ms").value = "300";
+            const modeEl = byId("flight-sample-mode");
+            if (modeEl) {
+              modeEl.value = "dim";
+              emitChange(modeEl);
+            }
+          },
+        },
+      );
+    }
+
     // 5. Split panels by axis
     if (header) {
       for (const key of ALL_CATEGORY_KEYS) {

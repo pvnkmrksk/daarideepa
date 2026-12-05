@@ -9,7 +9,9 @@ import {
   formatP, formatResultantR, parseBinaryPayload,
 } from "/static/ui/store.js";
 import {
-  RANGE_IDS, buildViewRecipe, collectAnalysisState, downloadBlob, persistUrlState,
+  DEFAULT_FLIGHT_GAP_FILL_MS, DEFAULT_FLIGHT_MIN_BOUT_MS, RANGE_IDS,
+  applyFlightStateControls, buildViewRecipe, collectAnalysisState, downloadBlob,
+  normalizeFlightSampleMode, persistUrlState, restoreStateFromUrl,
 } from "/static/ui/url_recipe.js";
 import {mountSourceBrowser} from "/static/ui/source_browser.js";
 import {mountCommandPalette} from "/static/ui/command_palette.js";
@@ -358,9 +360,35 @@ function selectedCodes(key) {
   return selected.length ? selected : [-1];
 }
 
+function flightControlsAvailable() {
+  const {recorded, variance} = datasetHeader?.flight || {};
+  return !liveMode && Boolean(recorded || variance);
+}
+
 function dimNonFlyingEnabled() {
-  const control = byId("dim-non-flying");
-  return Boolean(control && !control.disabled && control.checked);
+  if (!flightControlsAvailable()) return false;
+  const control = byId("flight-sample-mode");
+  if (control && !control.disabled) {
+    return normalizeFlightSampleMode(control.value) === "dim";
+  }
+  return true;
+}
+
+function syncFlightDebounceBadge() {
+  const badge = byId("flight-debounce-badge");
+  if (!badge) return;
+  const gap = Math.max(0, optionalNumber("flight-gap-fill-ms") ?? DEFAULT_FLIGHT_GAP_FILL_MS);
+  const minBout = Math.max(0, optionalNumber("flight-min-bout-ms") ?? DEFAULT_FLIGHT_MIN_BOUT_MS);
+  badge.textContent = gap === 0 && minBout === 0 ? "Off" : `${Math.round(gap)} / ${Math.round(minBout)} ms`;
+}
+
+function formatFlightStatHint(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return null;
+  if (num === 0) return "0";
+  if (Math.abs(num) < 1e-3) return num.toExponential(2);
+  if (Math.abs(num) < 0.1) return Number(num.toPrecision(3)).toString();
+  return formatNumber(num, 3);
 }
 
 function applyFlightEmphasis(redraw = true) {
@@ -373,19 +401,51 @@ function applyFlightEmphasis(redraw = true) {
 }
 
 function syncFlightControls() {
-  const {recorded, variance} = datasetHeader?.flight || {};
-  const available = !liveMode && Boolean(recorded || variance);
+  const {variance} = datasetHeader?.flight || {};
+  const fStats = datasetHeader?.flightStats || datasetHeader?.flight || {};
+  const available = flightControlsAvailable();
   byId("flight-controls").hidden = !available;
   const flightOption = byId("color-by")?.querySelector('option[value="flight"]');
   if (flightOption) flightOption.disabled = !available;
   if (!available && byId("color-by")?.value === "flight") byId("color-by").value = "categorical";
-  byId("flight-only").disabled = !available;
-  byId("dim-non-flying").disabled = !available;
-  byId("minimum-flight-percent").disabled = !available;
-  byId("flight-variance-threshold").disabled = !(available && variance);
-  byId("flight-help").textContent = variance
-    ? "Blank uses the saved flight decision. An override uses variance above the entered value. Unmeasured time does not count as flying."
-    : "This recording has flight decisions. A variance override requires recorded variance. Unmeasured time does not count as flying.";
+  for (const id of [
+    "flight-only",
+    "minimum-flight-percent",
+    "flight-sample-mode",
+    "flight-gap-fill-ms",
+    "flight-min-bout-ms",
+    "max-trial-flight-stops",
+    "max-run-flight-stops",
+    "max-bout-stops",
+    "max-run-stopped-trials",
+  ]) {
+    const el = byId(id);
+    if (el) el.disabled = !available;
+  }
+  const defThr = Number.isFinite(Number(fStats.defaultThreshold)) && Number(fStats.defaultThreshold) > 0
+    ? Number(fStats.defaultThreshold)
+    : 0.01;
+  const thrEl = byId("flight-variance-threshold");
+  if (thrEl) {
+    thrEl.disabled = !(available && variance);
+    thrEl.placeholder = variance ? `${defThr} (auto)` : "Recorded detector";
+  }
+  const medTxt = formatFlightStatHint(fStats.varianceMedian);
+  const p90Txt = formatFlightStatHint(fStats.varianceP90);
+  const helpEl = byId("flight-help");
+  if (helpEl) {
+    if (variance && (medTxt != null || p90Txt != null)) {
+      const statParts = [];
+      if (medTxt != null) statParts.push(`median ${medTxt}`);
+      if (p90Txt != null) statParts.push(`p90 ${p90Txt}`);
+      helpEl.textContent = `Dataset WBA variance: ${statParts.join(" · ")} rad² (auto > ${defThr} rad²). Override reclassifies bouts & stops live.`;
+    } else if (variance) {
+      helpEl.textContent = `Auto uses saved state or > ${defThr} rad² rolling WBA variance. Override reclassifies bouts & stops live; unmeasured time is not flying.`;
+    } else {
+      helpEl.textContent = "Uses recorded flight decisions (variance array not present in this recording). Unmeasured time is not flying.";
+    }
+  }
+  syncFlightDebounceBadge();
   applyFlightEmphasis(false);
 }
 
@@ -434,6 +494,8 @@ function refreshActiveFilterPills() {
     clearExcludedSegments: () => inspectorTable?.clearExcludedSegments(),
     scheduleDataUpdate,
     applyLocalRingObserver,
+    applyFlightEmphasis,
+    syncFlightDebounceBadge,
   });
 }
 
@@ -793,10 +855,7 @@ function populateControls(restoreUrl = false) {
     byId("roi-entered").checked = false;
     byId("roi-trim").checked = false;
     byId("ring-enabled").checked = false;
-    byId("flight-only").checked = false;
-    byId("dim-non-flying").checked = false;
-    byId("minimum-flight-percent").value = 80;
-    byId("flight-variance-threshold").value = "";
+    applyFlightStateControls(byId, {});
     byId("exclude-empty-rigs").checked = true;
     byId("min-steering-var").value = 0;
   }
@@ -943,11 +1002,7 @@ function restoreViewStateFromUrl() {
   } catch (_) { /* ignore malformed */ }
 
   try {
-    const quality = JSON.parse(params.get("quality") || "{}");
-    byId("flight-only").checked = quality.flightOnly === true;
-    byId("dim-non-flying").checked = quality.dimNonFlying === true;
-    byId("minimum-flight-percent").value = quality.minimumFlightPercent ?? 80;
-    byId("flight-variance-threshold").value = quality.flightVarianceThreshold ?? "";
+    const quality = restoreStateFromUrl(byId, location.search);
     if (quality.excludeEmptyRigs != null) byId("exclude-empty-rigs").checked = Boolean(quality.excludeEmptyRigs);
     if (quality.minSteeringVar != null) byId("min-steering-var").value = quality.minSteeringVar;
     const numbers = {
@@ -1525,6 +1580,7 @@ function renderProducts(incoming, summary, quiet = false, completedScope = null)
     if (summary.panelKeys) renderPanelOrder(summary.panelKeys);
     inspectorTable?.renderSummaryTable(products.statistics || null);
   }
+  applyFlightEmphasis(false);
   const preserve = Boolean(sharedView) && (recipeViewportPending || (liveMode ? liveViewFixed : !newDataset));
   if (incoming.trajectory && trajectoryRenderer) {
     incoming.trajectory.columns = numberValue("panel-columns");
@@ -2421,12 +2477,10 @@ function applyRecipeControls(recipe) {
   for (const [key, id] of Object.entries(valueIds)) {
     if (state[key] != null && byId(id)) byId(id).value = state[key];
   }
-  byId("flight-only").checked = state.flightOnly === true;
-  byId("dim-non-flying").checked = state.dimNonFlying === true;
-  byId("minimum-flight-percent").value = state.minimumFlightPercent ?? 80;
-  byId("flight-variance-threshold").value = state.flightVarianceThreshold ?? "";
+  applyFlightStateControls(byId, state);
   if (state.excludeEmptyRigs != null) byId("exclude-empty-rigs").checked = Boolean(state.excludeEmptyRigs);
   syncFlightControls();
+  applyFlightEmphasis(true);
   syncAngleSourceControls(byId("angle-source").value);
 
   for (const [key, id] of Object.entries({
@@ -2863,6 +2917,7 @@ sourceBrowser = mountSourceBrowser({
 inspectorTable = mountInspectorAndSummaryTable({
   byId,
   uiStore,
+  getDatasetHeader: () => datasetHeader,
   formatNumber,
   trajectoryRenderer,
   setDashboardView,
@@ -3669,14 +3724,35 @@ applyDisplayUnits(false);
 applyPlotHostHeight(false);
 installDevicePixelRatioWatcher();
 
-byId("dim-non-flying").addEventListener("change", () => {
-  applyFlightEmphasis();
-  persistState();
-});
+const FLIGHT_INTEGER_GATE_IDS = new Set([
+  "max-trial-flight-stops",
+  "max-run-flight-stops",
+  "max-bout-stops",
+  "max-run-stopped-trials",
+]);
+const FLIGHT_DEBOUNCE_IDS = new Set([
+  "flight-gap-fill-ms",
+  "flight-min-bout-ms",
+]);
+
+for (const id of [...FLIGHT_INTEGER_GATE_IDS, ...FLIGHT_DEBOUNCE_IDS, "flight-variance-threshold"]) {
+  byId(id)?.addEventListener("input", () => {
+    if (FLIGHT_DEBOUNCE_IDS.has(id)) syncFlightDebounceBadge();
+    scheduleDataUpdate(160);
+  });
+}
 
 for (const control of document.querySelectorAll("[data-scope]")) {
   control.addEventListener("change", () => {
     let scope = control.dataset.scope;
+    const isFlightControl = (
+      control.id === "flight-only"
+      || control.id === "minimum-flight-percent"
+      || control.id === "flight-variance-threshold"
+      || control.id === "flight-sample-mode"
+      || FLIGHT_INTEGER_GATE_IDS.has(control.id)
+      || FLIGHT_DEBOUNCE_IDS.has(control.id)
+    );
     if (control.id === "minimum-flight-percent") {
       control.value = Math.min(100, Math.max(0, optionalNumber(control.id) ?? 80));
       if (!byId("flight-only").checked) {
@@ -3684,10 +3760,26 @@ for (const control of document.querySelectorAll("[data-scope]")) {
         return;
       }
     }
-    if (scope === "flight") {
+    if (control.id === "flight-variance-threshold" || scope === "flight") {
       const threshold = optionalNumber(control.id);
       control.value = threshold == null ? "" : Math.max(0, threshold);
-      scope = byId("flight-only").checked ? "full" : "color";
+      scope = "full";
+    }
+    if (FLIGHT_INTEGER_GATE_IDS.has(control.id)) {
+      const val = optionalNumber(control.id);
+      control.value = val == null ? "" : String(Math.max(0, Math.trunc(val)));
+      scope = "full";
+    }
+    if (FLIGHT_DEBOUNCE_IDS.has(control.id)) {
+      const val = optionalNumber(control.id);
+      control.value = String(Math.max(0, val ?? 0));
+      syncFlightDebounceBadge();
+      scope = "full";
+    }
+    if (control.id === "flight-sample-mode") {
+      control.value = normalizeFlightSampleMode(control.value);
+      applyFlightEmphasis(true);
+      scope = "full";
     }
     if (scope === "layout") {
       updateColumns();
@@ -3718,7 +3810,7 @@ for (const control of document.querySelectorAll("[data-scope]")) {
       if (currentView === "windows") scheduleCompute("windows", 40);
       else armDeferredAnalysis();
     } else if (scope === "full" || scope === "movement") {
-      scheduleDataUpdate(scope === "full" ? 140 : 70);
+      scheduleDataUpdate(isFlightControl ? 0 : (scope === "full" ? 140 : 70));
     } else if (scope === "spatial") {
       delete products.heatmap;
       delete products.direction;

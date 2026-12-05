@@ -36,7 +36,9 @@ wall-clock `replayTime`, exact midpoint sample duration `rowDt`
 (`sum(rowDt[s:e]) == segmentDuration[seg]`), smoothed/raw speed, body/movement
 heading, `2.0 s` time-windowed local tortuosity, optional explicit or
 auto-derived Rekkefly `SensRotYRad` flight arrays (`flightStatus`,
-`flightVariance`, `flightVarianceSeconds`), and segment code. Trial, step,
+`flightVariance`, `flightVarianceSeconds` — including zero-motion flight-rig
+sessions plus `header.flightStats` variance median/p90 hints), and segment
+code. Trial, step,
 chronological replicate order, **pre-retention** `segmentOrientationR`,
 `segmentMovementR`, and `segmentSteeringVar` (`rad²`), `segmentEmptyRig`
 (`system_config.json` + motionless placeholder ID detection), core and dynamic
@@ -52,7 +54,9 @@ entry facades (`/static/{app,worker,renderers,echarts_renderers,dashboard.css}`)
 
 - `static/worker/{table,filter_engine,spatial_builders,chart_builders,inference}.js`
   owns the binary buffer off the main thread (`arena`, `sensor`, and `altitude`
-  coordinate spaces; `rowDt`-weighted occupancy/residence/polar/windows;
+  coordinate spaces; `O(N)` cached 1-D continuous-time binary flight morphology
+  `Closing` `dilate -> erode` + `Opening` `erode -> dilate` and trial/whole-run
+  flight stop/bout motivation gates; `rowDt`-weighted occupancy/residence/polar/windows;
   continuous chord–circle ROI entry and Amanatides–Woo grid traversal; capped
   high-cardinality statistics; and `segmentTable` / `animalTable` exports);
 - `static/spatial/{palette_units,chrome_interaction,trajectory_gl,raster_flow,svg_export}.js`
@@ -65,8 +69,10 @@ entry facades (`/static/{app,worker,renderers,echarts_renderers,dashboard.css}`)
 - `static/ui/{store,url_recipe,source_browser,command_palette,controls_sidebar,inspector_table,playback,report_export}.js`
   plus `@layer` / `@container` `static/css/{tokens,base,shell,sidebar,workspace,overlays}.css`
   manage atomic dataset swaps, `/api/browse` navigation, the 3-tab scoped
-  sidebar, `Cmd+K` Command Palette, Pinned Trial Inspector, and composite `2×2`
-  PNG/SVG + offline HTML report exports.
+  sidebar (including the `Flight & motivation` control group, morphological
+  debounce, and removable `#active-filter-bar` pills), `Cmd+K` Command Palette,
+  Pinned Trial Inspector (`Flight % · Bouts · Stops`), Summary Table `Flight %` /
+  `Stops` columns, and composite `2×2` PNG/SVG + offline HTML report exports.
 
 `worker.js` receives ownership of the binary buffer. It keeps the full retained
 table off the main thread and prepares narrow drawing products:
@@ -249,6 +255,17 @@ canvas from the exported binned direction vectors.
   table; time-to-target and heading-error use the visible ROI-filtered table.
 - Displayed-trial fraction affects mounted path/polar/heading drawings but not
   occupancy, ROI, or metric denominators.
+- 1-D temporal flight morphology (`flightGapFillMs` default `250 ms` in UI,
+  `flightMinBoutMs` default `300 ms` in UI; `0` in raw headless Worker calls for
+  exact sample backwards compatibility) applies boundary-clamped Closing
+  (`dilate -> erode`) then Opening (`erode -> dilate`) per segment before
+  computing `flightFraction`, `trialBouts`, `trialStops`, `trialNonFlyingBouts`,
+  and per-animal (`FlyID@VR`) whole-run `runStops`, `runTotalBouts`, and
+  `runStoppedTrials`. Every stop/bout motivation gate (`maxTrialFlightStops`,
+  `maxBoutStops`, `maxRunFlightStops`, `maxRunStoppedTrials`) requires `>= 1`
+  flying bout so `0%`-flying motionless trials/runs never pass `0 <= 0`, and
+  `flightSampleMode === "mask"` drops non-flying rows with `breakBefore` polyline
+  splits across stops in lockstep between Worker and Python `load_view_recipe()`.
 
 ## Parity matrix
 
@@ -282,6 +299,7 @@ canvas from the exported binned direction vectors.
 | Editable observation windows and paired window inference | Complete (shared spatial transform; on-demand worker-side Wilcoxon summaries) |
 | Transition-probability cell observer | Complete (native shared-grid layer; X/Z split coordinate; unique segment/cell entry, crossed/ended outcomes, support/fraction/count controls, pane-clipped in-place raw paths, cross-panel cell highlight, and blank reset) |
 | Delayed Holm/Rayleigh annotation layer | Complete (on-demand worker pass; compact-letter metric comparisons, Rayleigh stars, and Holm-adjusted directional mean permutation tests) |
+| Rekkefly flight threshold, 1-D dilate/erode bout morphology, and trial/run motivation gates | Complete (live `rad²` threshold override with dataset median/p90 hints; `gapFillMs`/`minBoutMs` Closing + Opening; trial & whole-run stop/bout gates; `dim`/`mask`/`full` non-flying interval modes; URL, JSON recipe, Python `FilterSpec`, Inspector, Summary Table, and offline HTML parity) |
 
 The old Dash app stays runnable on this branch as a reference implementation;
 no Plotly code is loaded by the native process.

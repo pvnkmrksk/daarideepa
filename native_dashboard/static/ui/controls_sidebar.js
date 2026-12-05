@@ -2,6 +2,9 @@ import {
   ALL_CATEGORY_KEYS, CATEGORY_LABELS, GROUP_SINGULAR_LABELS, activeCategoryKeys,
   adaptiveRangeSteps, displayRangeBound, escapeHtml, formatCount,
 } from "/static/ui/store.js";
+import {
+  DEFAULT_FLIGHT_GAP_FILL_MS, DEFAULT_FLIGHT_MIN_BOUT_MS,
+} from "/static/ui/url_recipe.js";
 
 /**
  * Switch the 3-tab scoped Controls sidebar ("subset" | "filters" | "style")
@@ -482,6 +485,7 @@ export function renderActiveFilterBar(ctx) {
     byId, datasetHeader, liveMode, uiStore, rangeControls, filterChoices,
     setFilterSelection, getAnimalVisibility, setAnimalVisibility, rings,
     clearSoloSegment, clearExcludedSegments, scheduleDataUpdate, applyLocalRingObserver,
+    applyFlightEmphasis, syncFlightDebounceBadge,
   } = ctx;
   const bar = byId("active-filter-bar");
   if (!bar || !datasetHeader) {
@@ -586,14 +590,76 @@ export function renderActiveFilterBar(ctx) {
       },
     });
   }
-  if (!byId("flight-only")?.disabled && byId("flight-only")?.checked) {
-    chips.push({
-      label: `Flight ≥ ${byId("minimum-flight-percent")?.value || 80}%`,
-      clear: () => {
-        byId("flight-only").checked = false;
-        scheduleDataUpdate(50);
-      },
-    });
+  const flightEnabled = !liveMode
+    && Boolean(datasetHeader?.flight?.recorded || datasetHeader?.flight?.variance)
+    && !byId("flight-only")?.disabled;
+  if (flightEnabled) {
+    if (byId("flight-only")?.checked) {
+      chips.push({
+        label: `Flight ≥ ${byId("minimum-flight-percent")?.value || 80}%`,
+        clear: () => {
+          byId("flight-only").checked = false;
+          scheduleDataUpdate(40);
+        },
+      });
+    }
+    for (const [id, prefix] of [
+      ["max-trial-flight-stops", "Stops/trial ≤"],
+      ["max-run-flight-stops", "Stops/run ≤"],
+      ["max-bout-stops", "Non-flying bouts ≤"],
+      ["max-run-stopped-trials", "Stopped trials/run ≤"],
+    ]) {
+      const el = byId(id);
+      const raw = el?.value;
+      if (el && !el.disabled && raw !== "" && raw != null && Number.isFinite(Number(raw)) && Number(raw) >= 0) {
+        chips.push({
+          label: `${prefix} ${Math.trunc(Number(raw))}`,
+          clear: () => {
+            el.value = "";
+            scheduleDataUpdate(40);
+          },
+        });
+      }
+    }
+    const sampleModeEl = byId("flight-sample-mode");
+    if (sampleModeEl && !sampleModeEl.disabled && sampleModeEl.value === "mask") {
+      chips.push({
+        label: "Non-flying: masked",
+        clear: () => {
+          sampleModeEl.value = "dim";
+          applyFlightEmphasis?.(true);
+          scheduleDataUpdate(40);
+        },
+      });
+    }
+    const varThrEl = byId("flight-variance-threshold");
+    if (varThrEl && !varThrEl.disabled && varThrEl.value !== "" && varThrEl.value != null && Number.isFinite(Number(varThrEl.value))) {
+      chips.push({
+        label: `Flight var > ${Number(varThrEl.value)} rad²`,
+        clear: () => {
+          varThrEl.value = "";
+          scheduleDataUpdate(40);
+        },
+      });
+    }
+    const gapEl = byId("flight-gap-fill-ms");
+    const boutEl = byId("flight-min-bout-ms");
+    const gapVal = gapEl && gapEl.value !== "" && gapEl.value != null ? Number(gapEl.value) : DEFAULT_FLIGHT_GAP_FILL_MS;
+    const boutVal = boutEl && boutEl.value !== "" && boutEl.value != null ? Number(boutEl.value) : DEFAULT_FLIGHT_MIN_BOUT_MS;
+    if (
+      (Number.isFinite(gapVal) && Math.abs(gapVal - DEFAULT_FLIGHT_GAP_FILL_MS) > 1e-6)
+      || (Number.isFinite(boutVal) && Math.abs(boutVal - DEFAULT_FLIGHT_MIN_BOUT_MS) > 1e-6)
+    ) {
+      chips.push({
+        label: `Debounce: ${Math.round(gapVal)}/${Math.round(boutVal)} ms`,
+        clear: () => {
+          if (gapEl) gapEl.value = DEFAULT_FLIGHT_GAP_FILL_MS;
+          if (boutEl) boutEl.value = DEFAULT_FLIGHT_MIN_BOUT_MS;
+          syncFlightDebounceBadge?.();
+          scheduleDataUpdate(40);
+        },
+      });
+    }
   }
   if (byId("roi-entered")?.checked) {
     chips.push({
@@ -660,11 +726,12 @@ export function renderActiveFilterBar(ctx) {
     bar.appendChild(item);
   }
 
-  if (chips.length > 1) {
+  if (chips.length >= 1) {
     const resetAll = document.createElement("button");
     resetAll.type = "button";
     resetAll.className = "quiet compact filter-pill-reset";
-    resetAll.textContent = "Reset all";
+    resetAll.textContent = "Reset filters";
+    resetAll.title = "Reset all active filters";
     resetAll.addEventListener("click", () => {
       for (const chip of chips) chip.clear();
     });

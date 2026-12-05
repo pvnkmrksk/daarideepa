@@ -53,9 +53,81 @@ export function liveRangeFiltersFromDom(byId) {
   ]));
 }
 
+export const DEFAULT_FLIGHT_GAP_FILL_MS = 250;
+export const DEFAULT_FLIGHT_MIN_BOUT_MS = 300;
+export const VALID_FLIGHT_SAMPLE_MODES = new Set(["dim", "mask", "full"]);
+
+function optionalNonNegativeInteger(byId, optionalNumber, id) {
+  const el = byId(id);
+  if (el?.disabled) return null;
+  const raw = optionalNumber(id);
+  return raw == null ? null : Math.max(0, Math.trunc(raw));
+}
+
+export function normalizeFlightSampleMode(value, legacyDimNonFlying = undefined) {
+  if (VALID_FLIGHT_SAMPLE_MODES.has(value)) return value;
+  if (legacyDimNonFlying === false) return "full";
+  return "dim";
+}
+
 /**
- * Collect the complete worker compute state, including #10 MATREX v2.1 fields
- * and fixing blank #time-max fallback to ranges.time[1] (never median!).
+ * Restore flight, morphological debounce, and motivation gate controls into the DOM
+ * from either URL `quality` JSON (`restoreStateFromUrl`) or `recipe.state` (`applyRecipeControls`).
+ */
+export function applyFlightStateControls(byId, source = {}) {
+  const s = source && typeof source === "object" ? source : {};
+  const setVal = (id, val) => {
+    const el = byId(id);
+    if (el) el.value = val;
+  };
+  const setIntOrBlank = (id, val) => {
+    const el = byId(id);
+    if (!el) return;
+    if (val === null || val === undefined || val === "") {
+      el.value = "";
+      return;
+    }
+    const n = Number(val);
+    el.value = Number.isFinite(n) ? String(Math.max(0, Math.trunc(n))) : "";
+  };
+
+  if (byId("flight-only")) byId("flight-only").checked = s.flightOnly === true;
+  setVal("minimum-flight-percent", s.minimumFlightPercent ?? 80);
+  setVal("flight-variance-threshold", s.flightVarianceThreshold ?? "");
+  setVal(
+    "flight-gap-fill-ms",
+    s.flightGapFillMs != null && Number.isFinite(Number(s.flightGapFillMs))
+      ? Math.max(0, Number(s.flightGapFillMs))
+      : DEFAULT_FLIGHT_GAP_FILL_MS,
+  );
+  setVal(
+    "flight-min-bout-ms",
+    s.flightMinBoutMs != null && Number.isFinite(Number(s.flightMinBoutMs))
+      ? Math.max(0, Number(s.flightMinBoutMs))
+      : DEFAULT_FLIGHT_MIN_BOUT_MS,
+  );
+  setIntOrBlank("max-trial-flight-stops", s.maxTrialFlightStops);
+  setIntOrBlank("max-run-flight-stops", s.maxRunFlightStops);
+  setIntOrBlank("max-bout-stops", s.maxBoutStops);
+  setIntOrBlank("max-run-stopped-trials", s.maxRunStoppedTrials);
+  setVal("flight-sample-mode", normalizeFlightSampleMode(s.flightSampleMode, s.dimNonFlying));
+}
+
+export function restoreStateFromUrl(byId, search = "") {
+  const params = new URLSearchParams(search);
+  let quality = {};
+  try {
+    quality = JSON.parse(params.get("quality") || "{}") || {};
+  } catch (_) {
+    quality = {};
+  }
+  applyFlightStateControls(byId, quality);
+  return quality;
+}
+
+/**
+ * Collect the complete worker compute state, including #10 MATREX v2.1 fields,
+ * Wave-7 flight morphology + motivation gates, and fixing blank #time-max fallback.
  */
 export function collectAnalysisState(ctx) {
   const {
@@ -74,6 +146,12 @@ export function collectAnalysisState(ctx) {
     || datasetHeader?.arrays?.segmentEmptyRig
     || Number(datasetHeader?.counts?.emptyRigSegments) > 0
   );
+
+  const rawSampleMode = byId("flight-sample-mode")?.disabled ? "" : byId("flight-sample-mode")?.value;
+  const flightSampleMode = normalizeFlightSampleMode(rawSampleMode);
+  const rawGapFill = byId("flight-gap-fill-ms")?.disabled ? null : optionalNumber("flight-gap-fill-ms");
+  const rawMinBout = byId("flight-min-bout-ms")?.disabled ? null : optionalNumber("flight-min-bout-ms");
+  const rawVarThr = byId("flight-variance-threshold")?.disabled ? null : optionalNumber("flight-variance-threshold");
 
   return {
     filters,
@@ -136,11 +214,17 @@ export function collectAnalysisState(ctx) {
     roiNullProbability: Math.max(0, Math.min(1, optionalNumber("roi-null-probability") ?? 0.5)),
     roiEntered: byId("roi-entered").checked,
     roiTrim: byId("roi-trim").checked,
-    flightOnly: !byId("flight-only").disabled && byId("flight-only").checked,
-    dimNonFlying: dimNonFlyingEnabled(),
+    flightOnly: !byId("flight-only")?.disabled && Boolean(byId("flight-only")?.checked),
+    dimNonFlying: typeof dimNonFlyingEnabled === "function" ? Boolean(dimNonFlyingEnabled()) : flightSampleMode === "dim",
+    flightSampleMode,
     minimumFlightPercent: Math.min(100, Math.max(0, optionalNumber("minimum-flight-percent") ?? 80)),
-    flightVarianceThreshold: byId("flight-variance-threshold").disabled
-      ? null : optionalNumber("flight-variance-threshold"),
+    flightVarianceThreshold: rawVarThr == null ? null : Math.max(0, rawVarThr),
+    flightGapFillMs: Math.max(0, rawGapFill ?? DEFAULT_FLIGHT_GAP_FILL_MS),
+    flightMinBoutMs: Math.max(0, rawMinBout ?? DEFAULT_FLIGHT_MIN_BOUT_MS),
+    maxTrialFlightStops: optionalNonNegativeInteger(byId, optionalNumber, "max-trial-flight-stops"),
+    maxRunFlightStops: optionalNonNegativeInteger(byId, optionalNumber, "max-run-flight-stops"),
+    maxBoutStops: optionalNonNegativeInteger(byId, optionalNumber, "max-bout-stops"),
+    maxRunStoppedTrials: optionalNonNegativeInteger(byId, optionalNumber, "max-run-stopped-trials"),
     ringEnabled: byId("ring-enabled").checked,
     ringContext: byId("ring-context").checked,
     ringMatch: byId("ring-match").value,
@@ -238,7 +322,14 @@ export function persistUrlState(ctx, state) {
     flightOnly: state.flightOnly,
     minimumFlightPercent: state.minimumFlightPercent,
     dimNonFlying: state.dimNonFlying,
+    flightSampleMode: state.flightSampleMode,
     flightVarianceThreshold: state.flightVarianceThreshold,
+    flightGapFillMs: state.flightGapFillMs,
+    flightMinBoutMs: state.flightMinBoutMs,
+    maxTrialFlightStops: state.maxTrialFlightStops,
+    maxRunFlightStops: state.maxRunFlightStops,
+    maxBoutStops: state.maxBoutStops,
+    maxRunStoppedTrials: state.maxRunStoppedTrials,
     polarR: state.polarR,
     polarValidMin: state.polarValidMin,
     excludeEmptyRigs: state.excludeEmptyRigs,

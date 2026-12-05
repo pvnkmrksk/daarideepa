@@ -20,15 +20,57 @@ export function buildSegmentIdLookup(segmentCatalog = []) {
   return map;
 }
 
+function optFinite(val, fallback = NaN) {
+  if (val !== null && val !== undefined && val !== "" && Number.isFinite(Number(val))) {
+    return Number(val);
+  }
+  if (fallback !== null && fallback !== undefined && fallback !== "" && Number.isFinite(Number(fallback))) {
+    return Number(fallback);
+  }
+  return NaN;
+}
+
+/**
+ * Format compact flight & motivation summary for the Pinned Trial Inspector card:
+ * e.g. `84% · 1 bout · 0 stops · run: 2 stops`.
+ */
+export function formatPinnedFlightSummary(detail, formatNumber = (v, d = 1) => Number(v).toFixed(d)) {
+  const frac = optFinite(detail?.flightFraction);
+  if (!Number.isFinite(frac)) return null;
+  const pct = Math.max(0, Math.min(100, frac * 100));
+  const pctText = pct > 0 && pct < 1 ? `${formatNumber(pct, 1)}%` : `${Math.round(pct)}%`;
+  const parts = [pctText];
+  const bouts = optFinite(detail?.flightBouts);
+  if (Number.isFinite(bouts)) {
+    const n = Math.trunc(bouts);
+    parts.push(`${formatCount(n)} bout${n === 1 ? "" : "s"}`);
+  }
+  const stops = optFinite(detail?.flightStops);
+  if (Number.isFinite(stops)) {
+    const n = Math.trunc(stops);
+    parts.push(`${formatCount(n)} stop${n === 1 ? "" : "s"}`);
+  }
+  const runStops = optFinite(detail?.runFlightStops);
+  if (Number.isFinite(runStops)) {
+    const n = Math.trunc(runStops);
+    parts.push(`run: ${formatCount(n)} stop${n === 1 ? "" : "s"}`);
+  }
+  return parts.join(" · ");
+}
+
 /**
  * Normalize Animal-mode summary row fields across worker `animalTable` (`panelName`,
- * `meanDuration`, `r`) and main-thread fallback (`config`, `duration`, `orientationR`).
+ * `meanDuration`, `r`, `meanFlightFraction`, `totalFlightStops`) and main-thread fallback.
  */
 export function resolveAnimalRowMetrics(row = {}) {
+  const meanFlightFrac = optFinite(row.meanFlightFraction);
   return {
     treatments: row.panelName || row.config || "—",
     meanDuration: Number.isFinite(Number(row.meanDuration)) ? Number(row.meanDuration) : Number(row.duration),
     meanR: Number.isFinite(Number(row.r)) ? Number(row.r) : Number(row.orientationR),
+    meanFlightPct: Number.isFinite(meanFlightFrac) ? meanFlightFrac * 100 : NaN,
+    totalFlightStops: optFinite(row.totalFlightStops),
+    stoppedTrials: optFinite(row.stoppedTrials),
   };
 }
 
@@ -83,7 +125,12 @@ export function normalizeTrialDetail(raw, segIndex, uiStore) {
     altitudeMax: Number.isFinite(Number(m.altitudeMax)) ? Number(m.altitudeMax) : NaN,
     emptyRig: Boolean(m.emptyRig ?? base.emptyRig),
     flightStatus: m.flightStatus,
-    flightFraction: Number.isFinite(Number(m.flightFraction)) ? Number(m.flightFraction) : base.flightFraction,
+    flightFraction: optFinite(m.flightFraction, base.flightFraction),
+    flightBouts: optFinite(m.flightBouts, base.flightBouts),
+    flightStops: optFinite(m.flightStops, base.flightStops),
+    nonFlyingBouts: optFinite(m.nonFlyingBouts, base.nonFlyingBouts),
+    runFlightStops: optFinite(m.runFlightStops, base.runFlightStops),
+    runStoppedTrials: optFinite(m.runStoppedTrials, base.runStoppedTrials),
   };
 }
 
@@ -93,7 +140,7 @@ export function normalizeTrialDetail(raw, segIndex, uiStore) {
  */
 export function mountInspectorAndSummaryTable(ctx) {
   const {
-    byId, uiStore, formatNumber, trajectoryRenderer, setDashboardView,
+    byId, uiStore, getDatasetHeader, formatNumber, trajectoryRenderer, setDashboardView,
     playSingleSegment, soloAnimalByIndex, scheduleDataUpdate,
     renderActiveFilterBar, requestWorkerInspectSegment, getVisibleSegmentSet,
     getDisplayUnits,
@@ -183,7 +230,10 @@ export function mountInspectorAndSummaryTable(ctx) {
     const scaledPeakSpd = Number(detail.peakSpeed) * perData;
 
     if (segBanner) {
-      segBanner.textContent = `${detail.animal} · rep ${detail.replicate} (T${detail.trial}/S${detail.step}) · ${detail.config} · path ${formatNumber(scaledDist, 1)} ${uName}, disp ${formatNumber(scaledDisp, 1)} ${uName}, R ${formatResultantR(detail.orientationR, 2)}`;
+      const flightBanner = Number.isFinite(detail.flightFraction)
+        ? `, flight ${Math.round(detail.flightFraction * 100)}%${Number.isFinite(detail.flightStops) ? ` (${Math.trunc(detail.flightStops)} stop${Math.trunc(detail.flightStops) === 1 ? "" : "s"})` : ""}`
+        : "";
+      segBanner.textContent = `${detail.animal} · rep ${detail.replicate} (T${detail.trial}/S${detail.step}) · ${detail.config} · path ${formatNumber(scaledDist, 1)} ${uName}, disp ${formatNumber(scaledDisp, 1)} ${uName}, R ${formatResultantR(detail.orientationR, 2)}${flightBanner}`;
     }
 
     if (!card) return;
@@ -200,29 +250,31 @@ export function mountInspectorAndSummaryTable(ctx) {
     ].filter(Boolean).join(" · ");
 
     const cells = [
-      ["Duration", Number.isFinite(detail.duration) ? `${formatNumber(detail.duration, 1)} s` : "—"],
-      [`Path / Disp (${uName})`, `${formatNumber(scaledDist, 1)} / ${formatNumber(scaledDisp, 1)}`],
-      [`Med / Peak (${speedName})`, `${formatNumber(scaledMedSpd, 1)} / ${formatNumber(scaledPeakSpd, 1)}`],
-      ["Body / Move R", `${formatResultantR(detail.orientationR, 2)} / ${formatResultantR(detail.movementR, 2)}`],
-      ["Tortuosity", formatNumber(detail.tortuosity, 2)],
-      [
-        Number.isFinite(detail.flightFraction) ? "Flight time" : "Samples",
-        Number.isFinite(detail.flightFraction)
-          ? `${formatNumber(detail.flightFraction * 100, 1)}%`
-          : formatCount(detail.points),
-      ],
+      ["Duration", Number.isFinite(detail.duration) ? `${formatNumber(detail.duration, 1)} s` : "—", false],
+      [`Path / Disp (${uName})`, `${formatNumber(scaledDist, 1)} / ${formatNumber(scaledDisp, 1)}`, false],
+      [`Med / Peak (${speedName})`, `${formatNumber(scaledMedSpd, 1)} / ${formatNumber(scaledPeakSpd, 1)}`, false],
+      ["Body / Move R", `${formatResultantR(detail.orientationR, 2)} / ${formatResultantR(detail.movementR, 2)}`, false],
+      ["Tortuosity", formatNumber(detail.tortuosity, 2), false],
+      ["Samples", formatCount(detail.points), false],
     ];
+    const flightText = formatPinnedFlightSummary(detail, formatNumber);
+    if (flightText) {
+      cells.push(["Flight", flightText, true]);
+    }
     if (Number.isFinite(detail.altitudeMin) && Number.isFinite(detail.altitudeMax)
         && (Math.abs(detail.altitudeMin) > 1e-3 || Math.abs(detail.altitudeMax) > 1e-3)) {
       cells.push([
         `Altitude Y (${uName})`,
         `${formatNumber(detail.altitudeMin * perData, 1)}…${formatNumber(detail.altitudeMax * perData, 1)}`,
+        false,
       ]);
     }
     if (Number.isFinite(detail.steeringVar)) {
-      cells.push(["Steer var", formatNumber(detail.steeringVar, 3)]);
+      cells.push(["Steer var", formatNumber(detail.steeringVar, 3), false]);
     }
-    metricsEl.innerHTML = cells.map(([k, v]) => `<div class="pinned-metric"><span>${escapeHtml(k)}</span><b>${escapeHtml(v)}</b></div>`).join("");
+    metricsEl.innerHTML = cells.map(([k, v, spanFull]) => (
+      `<div class="pinned-metric"${spanFull ? ' style="grid-column:1 / -1"' : ""}><span>${escapeHtml(k)}</span><b>${escapeHtml(v)}</b></div>`
+    )).join("");
     syncActionButtons(detail);
     highlightSegmentOnPaths(detail.seg);
   }
@@ -357,6 +409,9 @@ export function mountInspectorAndSummaryTable(ctx) {
           sumTort: 0, nTort: 0,
           sinSum: 0, cosSum: 0, vecWeight: 0,
           sumOriR: 0, nOriR: 0,
+          sumFlightFrac: 0, nFlightFrac: 0,
+          sumFlightStops: 0, hasFlightStops: false,
+          stoppedTrials: 0,
         };
         byAnimal.set(row.animal, entry);
       }
@@ -375,6 +430,15 @@ export function mountInspectorAndSummaryTable(ctx) {
         entry.vecWeight += w;
       }
       if (Number.isFinite(row.orientationR)) { entry.sumOriR += row.orientationR; entry.nOriR += 1; }
+      if (Number.isFinite(row.flightFraction)) {
+        entry.sumFlightFrac += row.flightFraction;
+        entry.nFlightFrac += 1;
+      }
+      if (Number.isFinite(row.flightStops)) {
+        entry.sumFlightStops += Math.trunc(row.flightStops);
+        entry.hasFlightStops = true;
+        if (row.flightStops > 0 || row.flightBouts === 0) entry.stoppedTrials += 1;
+      }
     }
     return [...byAnimal.values()].map(e => {
       const vecR = e.vecWeight > 0
@@ -397,14 +461,25 @@ export function mountInspectorAndSummaryTable(ctx) {
         tortuosity: e.nTort ? e.sumTort / e.nTort : NaN,
         r: vecR,
         orientationR: vecR,
+        meanFlightFraction: e.nFlightFrac ? e.sumFlightFrac / e.nFlightFrac : NaN,
+        totalFlightStops: e.hasFlightStops ? e.sumFlightStops : NaN,
+        stoppedTrials: e.hasFlightStops ? e.stoppedTrials : NaN,
       };
     });
   }
 
+  function hasFlightColumns() {
+    const hdr = getDatasetHeader?.();
+    if (hdr?.flight?.recorded || hdr?.flight?.variance) return true;
+    const sampleRow = lastStatistics?.segmentTable?.[0];
+    return Boolean(sampleRow && Number.isFinite(optFinite(sampleRow.flightFraction)));
+  }
+
   function currentColumns() {
     const {perData, name: uName, speedName} = unitSpec();
+    const showFlight = hasFlightColumns();
     if (tableMode === "animals") {
-      return [
+      const cols = [
         {key: "animal", label: "Animal (fly@VR)", numeric: false},
         {key: "config", label: "Treatments", numeric: false, read: r => resolveAnimalRowMetrics(r).treatments},
         {key: "sex", label: "Sex", numeric: false},
@@ -416,8 +491,15 @@ export function mountInspectorAndSummaryTable(ctx) {
         {key: "tortuosity", label: "Mean tort.", numeric: true, fmt: v => formatNumber(v, 2)},
         {key: "orientationR", label: "Mean R", numeric: true, read: r => resolveAnimalRowMetrics(r).meanR, fmt: v => formatResultantR(v, 2)},
       ];
+      if (showFlight) {
+        cols.push(
+          {key: "meanFlightFraction", label: "Flight %", numeric: true, read: r => resolveAnimalRowMetrics(r).meanFlightPct, fmt: v => Number.isFinite(v) ? `${formatNumber(v, 1)}%` : "—"},
+          {key: "totalFlightStops", label: "Stops", numeric: true, read: r => resolveAnimalRowMetrics(r).totalFlightStops, fmt: v => Number.isFinite(v) ? formatCount(v) : "—"},
+        );
+      }
+      return cols;
     }
-    return [
+    const cols = [
       {key: "animal", label: "Animal (fly@VR)", numeric: false},
       {key: "config", label: "Treatment", numeric: false, read: r => r.displayConfig || r.config},
       {key: "sex", label: "Meta", numeric: false, read: r => [r.sex, r.stepName, r.comment].filter(Boolean).join(" · ") || "—"},
@@ -429,6 +511,13 @@ export function mountInspectorAndSummaryTable(ctx) {
       {key: "tortuosity", label: "Tort.", numeric: true, fmt: v => formatNumber(v, 2)},
       {key: "orientationR", label: "Body R", numeric: true, fmt: v => formatResultantR(v, 2)},
     ];
+    if (showFlight) {
+      cols.push(
+        {key: "flightFraction", label: "Flight %", numeric: true, read: r => Number.isFinite(optFinite(r.flightFraction)) ? optFinite(r.flightFraction) * 100 : NaN, fmt: v => Number.isFinite(v) ? `${formatNumber(v, 1)}%` : "—"},
+        {key: "flightStops", label: "Stops", numeric: true, read: r => optFinite(r.flightStops), fmt: v => Number.isFinite(v) ? formatCount(v) : "—"},
+      );
+    }
+    return cols;
   }
 
   function filterAndSortRows() {
@@ -467,6 +556,12 @@ export function mountInspectorAndSummaryTable(ctx) {
     const bodyLines = rows.map(row => cols.map(c => {
       const raw = c.read ? c.read(row) : row[c.key];
       if (c.key === "orientationR") return q(Number.isFinite(Number(raw)) ? Number(raw).toFixed(4) : "");
+      if (c.key === "flightFraction" || c.key === "meanFlightFraction") {
+        return q(Number.isFinite(Number(raw)) ? Number(raw).toFixed(2) : "");
+      }
+      if (c.key === "flightStops" || c.key === "totalFlightStops") {
+        return q(Number.isFinite(Number(raw)) ? Math.trunc(Number(raw)) : "");
+      }
       if (typeof raw === "number") return q(Number.isFinite(raw) ? raw : "");
       return q(raw ?? "");
     }).join(","));

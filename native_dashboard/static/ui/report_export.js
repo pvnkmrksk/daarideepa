@@ -837,6 +837,70 @@ export function buildScientificCaption(spec, meta) {
 }
 
 /**
+ * Summarize active flight threshold, 1-D morphological dilate/erode debounce
+ * (`gapFillMs` / `minBoutMs`), non-flying interval mode, and trial/whole-run
+ * motivation stop & bout gates for the Offline HTML Report's Methods & Recipe section.
+ */
+export function buildFlightMethodsSummary(recipe = null, datasetHeader = null) {
+  const state = recipe?.state || {};
+  const hasFlightHeader = Boolean(datasetHeader?.flight?.recorded || datasetHeader?.flight?.variance);
+  const hasActiveFlightCriteria = Boolean(
+    state.flightOnly
+    || state.flightVarianceThreshold != null
+    || state.maxTrialFlightStops != null
+    || state.maxRunFlightStops != null
+    || state.maxBoutStops != null
+    || state.maxRunStoppedTrials != null
+    || state.flightSampleMode === "mask"
+    || state.flightSampleMode === "full"
+    || (state.flightGapFillMs != null && Number(state.flightGapFillMs) !== 250)
+    || (state.flightMinBoutMs != null && Number(state.flightMinBoutMs) !== 300)
+  );
+  if (!hasFlightHeader && !hasActiveFlightCriteria) return "";
+
+  const fStats = datasetHeader?.flightStats || datasetHeader?.flight || {};
+  const defaultThr = Number.isFinite(Number(fStats.defaultThreshold)) && Number(fStats.defaultThreshold) > 0
+    ? Number(fStats.defaultThreshold)
+    : 0.01;
+  const thrText = state.flightVarianceThreshold != null && Number.isFinite(Number(state.flightVarianceThreshold))
+    ? `variance override > ${Number(state.flightVarianceThreshold)} rad²`
+    : `auto/recorded detector (default > ${defaultThr} rad² rolling 1 s differential WBA variance)`;
+
+  const gapFillMs = state.flightGapFillMs != null && Number.isFinite(Number(state.flightGapFillMs))
+    ? Math.max(0, Number(state.flightGapFillMs))
+    : 250;
+  const minBoutMs = state.flightMinBoutMs != null && Number.isFinite(Number(state.flightMinBoutMs))
+    ? Math.max(0, Number(state.flightMinBoutMs))
+    : 300;
+  const morphText = `1-D continuous-time binary morphology applies Closing (dilate → erode, gapFillMs = ${gapFillMs} ms) to bridge internal micro-dropouts, followed by Opening (erode → dilate, minBoutMs = ${minBoutMs} ms) to remove sub-bout wing twitches while preserving boundary-clamped continuous flight`;
+
+  const sampleMode = state.flightSampleMode || "dim";
+  const modeText = sampleMode === "mask"
+    ? "non-flying intervals masked from retained rows with polyline breaks across stops"
+    : (sampleMode === "full" ? "non-flying intervals rendered in full colour" : "non-flying intervals dimmed on trajectories");
+
+  const gates = [];
+  if (state.flightOnly) {
+    gates.push(`trial flight ≥ ${state.minimumFlightPercent ?? 80}%`);
+  }
+  if (state.maxTrialFlightStops != null && Number.isFinite(Number(state.maxTrialFlightStops))) {
+    gates.push(`stops/trial ≤ ${Math.trunc(Number(state.maxTrialFlightStops))} (requiring ≥ 1 flying bout)`);
+  }
+  if (state.maxRunFlightStops != null && Number.isFinite(Number(state.maxRunFlightStops))) {
+    gates.push(`stops/whole run ≤ ${Math.trunc(Number(state.maxRunFlightStops))} (requiring ≥ 1 run bout)`);
+  }
+  if (state.maxBoutStops != null && Number.isFinite(Number(state.maxBoutStops))) {
+    gates.push(`non-flying bouts/trial ≤ ${Math.trunc(Number(state.maxBoutStops))}`);
+  }
+  if (state.maxRunStoppedTrials != null && Number.isFinite(Number(state.maxRunStoppedTrials))) {
+    gates.push(`stopped trials/run ≤ ${Math.trunc(Number(state.maxRunStoppedTrials))}`);
+  }
+  const gateText = gates.length ? gates.join("; ") : "none (all recorded trials retained)";
+
+  return `Flight & motivation pipeline: ${thrText}; ${morphText}; ${modeText}. Active motivation gates: ${gateText}.`;
+}
+
+/**
  * Pure HTML builder for the self-contained Nature / eLife interactive figure
  * supplement so offline exports and automated Node tests share one verified template.
  */
@@ -845,7 +909,21 @@ export function buildOfflineReportHtml(reportData) {
     titlePattern, exportedIso, logoUrl, meta, overviewPlate, figures,
     flowSnapshot, unitScale, unitName, choiceHtml, windowsHtml, statisticsHtml,
     trialRows, animalRows, embeddedRecipeJson, analyticalTablesJson,
+    hasFlight = false, flightMethodsSummary = "",
   } = reportData;
+
+  let parsedRecipe = null;
+  try {
+    parsedRecipe = embeddedRecipeJson ? JSON.parse(embeddedRecipeJson) : null;
+  } catch (_) {
+    parsedRecipe = null;
+  }
+  const resolvedFlightMethods = flightMethodsSummary
+    || buildFlightMethodsSummary(parsedRecipe, hasFlight ? {flight: {recorded: true}} : null);
+  const tableHasFlight = Boolean(
+    hasFlight
+    || (Array.isArray(trialRows) && trialRows.some(r => r?.flightFraction != null && Number.isFinite(Number(r.flightFraction))))
+  );
 
   const tocLinks = [{href: "#sec-summary", label: "Summary"}];
   if (overviewPlate) tocLinks.push({href: "#sec-overview", label: "Overview 2×2"});
@@ -864,6 +942,7 @@ export function buildOfflineReportHtml(reportData) {
     animals: animalRows || [],
     unitScale: Number(unitScale) || 1,
     unitName: unitName || "cm",
+    hasFlight: tableHasFlight,
   }).replaceAll("<", "\\u003c");
 
   const renderFigureSection = (fig, isOverview = false) => {
@@ -1512,6 +1591,7 @@ th {
       </div>
     </div>
     <p class="control-note">Segments are keyed strictly by <code>SourceFile + CurrentTrial + CurrentStep</code> after integer coercion. Velocity uses 10-frame within-segment prefix-sum smoothing after physical/MAD reset-spike gating; local path tortuosity uses a frame-rate-independent 2.0 s sliding window. Distribution panels use p99 upper display bounds while retaining all finite observations in statistical tests. Paste the JSON recipe below into <b>Style &amp; Recipe → View recipe</b> or load via <code>trajectory_dashboard.load_view_recipe()</code> in Python to reproduce this exact state.</p>
+    ${resolvedFlightMethods ? `<p class="control-note flight-methods-note">${escapeHtml(resolvedFlightMethods)}</p>` : ""}
     <pre class="recipe-pre" id="offline-recipe-pre"></pre>
   </section>
 
@@ -1636,29 +1716,50 @@ th {
     const fmtN = (v, d) => Number.isFinite(Number(v)) ? Number(v).toFixed(d) : "—";
     const fmtInt = v => Number.isFinite(Number(v)) ? Math.trunc(Number(v)).toLocaleString("en-US") : "—";
 
-    const getCols = () => mode === "animals" ? [
-      {key: "animal", label: "Animal (fly@VR)", num: false},
-      {key: "config", label: "Treatments", num: false, read: r => r.panelName || r.config || "—"},
-      {key: "sex", label: "Sex", num: false},
-      {key: "trials", label: "Trials", num: true, fmt: fmtInt},
-      {key: "duration", label: "Mean dur (s)", num: true, read: r => Number.isFinite(Number(r.meanDuration)) ? Number(r.meanDuration) : Number(r.duration), fmt: v => fmtN(v, 1)},
-      {key: "distance", label: "Mean path (" + uName + ")", num: true, read: r => Number(r.distance) * uScale, fmt: v => fmtN(v, 1)},
-      {key: "displacement", label: "Mean disp (" + uName + ")", num: true, read: r => Number(r.displacement) * uScale, fmt: v => fmtN(v, 1)},
-      {key: "medianSpeed", label: "Mean speed (" + spdName + ")", num: true, read: r => Number(r.medianSpeed) * uScale, fmt: v => fmtN(v, 2)},
-      {key: "tortuosity", label: "Mean tort.", num: true, fmt: v => fmtN(v, 2)},
-      {key: "orientationR", label: "Mean R", num: true, read: r => Number.isFinite(Number(r.r)) ? Number(r.r) : Number(r.orientationR), fmt: v => fmtN(v, 2)},
-    ] : [
-      {key: "animal", label: "Animal (fly@VR)", num: false},
-      {key: "config", label: "Treatment", num: false, read: r => r.displayConfig || r.config || "—"},
-      {key: "sex", label: "Meta", num: false, read: r => [r.sex, r.stepName, r.comment].filter(Boolean).join(" · ") || "—"},
-      {key: "replicate", label: "Rep (T/S)", num: true, fmt: (_, r) => (r.replicate ?? 1) + " (T" + (r.trial ?? 0) + "/S" + (r.step ?? 0) + ")"},
-      {key: "duration", label: "Dur (s)", num: true, fmt: v => fmtN(v, 1)},
-      {key: "distance", label: "Path (" + uName + ")", num: true, read: r => Number(r.distance) * uScale, fmt: v => fmtN(v, 1)},
-      {key: "displacement", label: "Disp (" + uName + ")", num: true, read: r => Number(r.displacement) * uScale, fmt: v => fmtN(v, 1)},
-      {key: "medianSpeed", label: "Med speed (" + spdName + ")", num: true, read: r => Number(r.medianSpeed) * uScale, fmt: v => fmtN(v, 2)},
-      {key: "tortuosity", label: "Tort.", num: true, fmt: v => fmtN(v, 2)},
-      {key: "orientationR", label: "Body R", num: true, fmt: v => fmtN(v, 2)},
-    ];
+    const showFlightCols = Boolean(ds.hasFlight);
+    const optNum = v => (v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Number(v) : NaN);
+    const getCols = () => {
+      if (mode === "animals") {
+        const cols = [
+          {key: "animal", label: "Animal (fly@VR)", num: false},
+          {key: "config", label: "Treatments", num: false, read: r => r.panelName || r.config || "—"},
+          {key: "sex", label: "Sex", num: false},
+          {key: "trials", label: "Trials", num: true, fmt: fmtInt},
+          {key: "duration", label: "Mean dur (s)", num: true, read: r => Number.isFinite(Number(r.meanDuration)) ? Number(r.meanDuration) : Number(r.duration), fmt: v => fmtN(v, 1)},
+          {key: "distance", label: "Mean path (" + uName + ")", num: true, read: r => Number(r.distance) * uScale, fmt: v => fmtN(v, 1)},
+          {key: "displacement", label: "Mean disp (" + uName + ")", num: true, read: r => Number(r.displacement) * uScale, fmt: v => fmtN(v, 1)},
+          {key: "medianSpeed", label: "Mean speed (" + spdName + ")", num: true, read: r => Number(r.medianSpeed) * uScale, fmt: v => fmtN(v, 2)},
+          {key: "tortuosity", label: "Mean tort.", num: true, fmt: v => fmtN(v, 2)},
+          {key: "orientationR", label: "Mean R", num: true, read: r => Number.isFinite(Number(r.r)) ? Number(r.r) : Number(r.orientationR), fmt: v => fmtN(v, 2)},
+        ];
+        if (showFlightCols) {
+          cols.push(
+            {key: "meanFlightFraction", label: "Flight %", num: true, read: r => Number.isFinite(optNum(r.meanFlightFraction)) ? optNum(r.meanFlightFraction) * 100 : NaN, fmt: v => Number.isFinite(v) ? fmtN(v, 1) + "%" : "—"},
+            {key: "totalFlightStops", label: "Stops", num: true, read: r => optNum(r.totalFlightStops), fmt: fmtInt},
+          );
+        }
+        return cols;
+      }
+      const cols = [
+        {key: "animal", label: "Animal (fly@VR)", num: false},
+        {key: "config", label: "Treatment", num: false, read: r => r.displayConfig || r.config || "—"},
+        {key: "sex", label: "Meta", num: false, read: r => [r.sex, r.stepName, r.comment].filter(Boolean).join(" · ") || "—"},
+        {key: "replicate", label: "Rep (T/S)", num: true, fmt: (_, r) => (r.replicate ?? 1) + " (T" + (r.trial ?? 0) + "/S" + (r.step ?? 0) + ")"},
+        {key: "duration", label: "Dur (s)", num: true, fmt: v => fmtN(v, 1)},
+        {key: "distance", label: "Path (" + uName + ")", num: true, read: r => Number(r.distance) * uScale, fmt: v => fmtN(v, 1)},
+        {key: "displacement", label: "Disp (" + uName + ")", num: true, read: r => Number(r.displacement) * uScale, fmt: v => fmtN(v, 1)},
+        {key: "medianSpeed", label: "Med speed (" + spdName + ")", num: true, read: r => Number(r.medianSpeed) * uScale, fmt: v => fmtN(v, 2)},
+        {key: "tortuosity", label: "Tort.", num: true, fmt: v => fmtN(v, 2)},
+        {key: "orientationR", label: "Body R", num: true, fmt: v => fmtN(v, 2)},
+      ];
+      if (showFlightCols) {
+        cols.push(
+          {key: "flightFraction", label: "Flight %", num: true, read: r => Number.isFinite(optNum(r.flightFraction)) ? optNum(r.flightFraction) * 100 : NaN, fmt: v => Number.isFinite(v) ? fmtN(v, 1) + "%" : "—"},
+          {key: "flightStops", label: "Stops", num: true, read: r => optNum(r.flightStops), fmt: fmtInt},
+        );
+      }
+      return cols;
+    };
 
     const getSortedRows = () => {
       const base = mode === "animals" ? (ds.animals || []) : (ds.trials || []);
@@ -2090,7 +2191,10 @@ export async function captureSelfContainedReport(ctx) {
       }));
     }
 
-    const embeddedRecipeJson = JSON.stringify(currentRecipe()).replaceAll("<", "\\u003c");
+    const recipeSnapshot = currentRecipe();
+    const embeddedRecipeJson = JSON.stringify(recipeSnapshot).replaceAll("<", "\\u003c");
+    const flightMethodsSummary = buildFlightMethodsSummary(recipeSnapshot, datasetHeader);
+    const hasFlight = Boolean(datasetHeader?.flight?.recorded || datasetHeader?.flight?.variance);
     const analyticalTablesJson = JSON.stringify({
       choice: products.roi?.choice || [],
       statistics: products.statistics,
@@ -2135,6 +2239,8 @@ export async function captureSelfContainedReport(ctx) {
       animalRows,
       embeddedRecipeJson,
       analyticalTablesJson,
+      hasFlight,
+      flightMethodsSummary,
     });
 
     const totalPlates = figures.length + (overviewPlate ? 1 : 0);
