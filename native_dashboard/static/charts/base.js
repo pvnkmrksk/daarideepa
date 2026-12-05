@@ -1,6 +1,8 @@
 import {
-  NATIVE_PALETTE, NEUTRAL_INDEX, formatCount, formatNumber, quantile,
+  NATIVE_PALETTE, NEUTRAL_INDEX, compactPanelLabels, formatCount, formatNumber,
+  quantile, truncateLabel,
 } from "../spatial/palette_units.js";
+export {compactPanelLabels, truncateLabel};
 
 export const INK = "#111e1b";
 export const TITLE_INK = "#111e1b";
@@ -130,83 +132,6 @@ export function finalizeLegend(
 
 export function getECharts() {
   return globalThis.echarts || null;
-}
-
-export function truncateLabel(text, maxChars = 24) {
-  const str = String(text ?? "");
-  if (str.length <= maxChars) return str;
-  const limit = Math.max(7, maxChars);
-  if (str.includes(" · ")) {
-    const parts = str.split(" · ");
-    if (parts.length >= 3) {
-      const tailTokens = [parts[parts.length - 1]];
-      for (let i = parts.length - 2; i >= 1; i -= 1) {
-        const candidate = [parts[i], ...tailTokens].join(" · ");
-        if (candidate.length + 6 <= limit) tailTokens.unshift(parts[i]);
-      }
-      const tail = tailTokens.join(" · ");
-      const headBudget = limit - tail.length - 1;
-      if (headBudget >= 4) {
-        const head = parts[0].slice(0, Math.min(parts[0].length, headBudget)).trimEnd();
-        return `${head}…${tail}`;
-      }
-    }
-  }
-  const budget = limit - 1;
-  const tailLen = Math.max(3, Math.ceil(budget * 0.56));
-  const headLen = Math.max(3, budget - tailLen);
-  return `${str.slice(0, headLen).trimEnd()}…${str.slice(str.length - tailLen).trimStart()}`;
-}
-
-export function compactPanelLabels(panelNames, maxChars = 24) {
-  const rawList = Array.from(panelNames || [], v => String(v ?? ""));
-  const limit = Math.max(8, maxChars);
-  if (rawList.length <= 1) {
-    return rawList.map(name => truncateLabel(name, limit));
-  }
-  const tokenized = rawList.map(name => (name.includes(" · ") ? name.split(" · ") : null));
-  const families = new Map();
-  tokenized.forEach((toks, idx) => {
-    if (!toks || toks.length < 2) return;
-    const key = `${toks[0]}|${toks.length}`;
-    if (!families.has(key)) families.set(key, []);
-    families.get(key).push(idx);
-  });
-
-  const result = rawList.slice();
-  for (let idx = 0; idx < rawList.length; idx += 1) {
-    const raw = rawList[idx];
-    if (raw.length <= limit) continue;
-    const toks = tokenized[idx];
-    if (toks && toks.length >= 2) {
-      const fam = families.get(`${toks[0]}|${toks.length}`) || [idx];
-      if (fam.length >= 2) {
-        const varies = toks.map((_, col) => {
-          if (col === 0) return false;
-          const first = tokenized[fam[0]][col];
-          return fam.some(other => tokenized[other][col] !== first);
-        });
-        const keptIndices = new Set();
-        for (let col = 1; col < toks.length; col += 1) {
-          if (varies[col]) keptIndices.add(col);
-        }
-        if (!keptIndices.size) keptIndices.add(toks.length - 1);
-        const head = toks[0].length > 9 ? `${toks[0].slice(0, 9).trimEnd()}…` : `${toks[0]} · `;
-        for (let col = toks.length - 1; col >= 1; col -= 1) {
-          if (keptIndices.has(col)) continue;
-          const trialCols = [...keptIndices, col].sort((a, b) => a - b);
-          const candidate = `${head}${trialCols.map(c => toks[c]).join(" · ")}`;
-          if (candidate.length <= limit) keptIndices.add(col);
-        }
-        const orderedCols = [...keptIndices].sort((a, b) => a - b);
-        const compact = `${head}${orderedCols.map(c => toks[c]).join(" · ")}`;
-        result[idx] = truncateLabel(compact, limit);
-        continue;
-      }
-    }
-    result[idx] = truncateLabel(raw, limit);
-  }
-  return result;
 }
 
 export function distributionRange(values, {zeroFloor = true, minFloor = null} = {}) {

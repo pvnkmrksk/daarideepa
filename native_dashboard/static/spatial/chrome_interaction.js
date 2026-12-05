@@ -1,8 +1,8 @@
 import {
-  CATEGORY_COLORS, NATIVE_PALETTE, displayUnits, effectiveDevicePixelRatio,
-  equalScaleView, formatNumber, formatPhysical, formatTick, niceScaleDistance,
-  niceTicks, panelLayout, panelPane, sequentialColor, spatialAxisLabels,
-  squareBounds, subplotTag,
+  CATEGORY_COLORS, NATIVE_PALETTE, compactPanelLabels, displayUnits,
+  effectiveDevicePixelRatio, equalScaleView, formatNumber, formatPhysical,
+  formatTick, niceScaleDistance, niceTicks, panelLayout, panelPane,
+  sequentialColor, spatialAxisLabels, squareBounds, subplotTag,
 } from "./palette_units.js";
 
 function measureTextWidth(ctx, text, charPx = 6.2) {
@@ -152,6 +152,7 @@ export function drawPanelChrome(ctx, width, height, data, view, options = {}) {
     || (typeof document !== "undefined" && document.documentElement?.classList?.contains?.("clean-mode")),
   );
   const showSubplotTags = !options.suppressSubplotTags && Boolean(options.exportMode || isCleanMode) && count > 1;
+  const rawPanelNames = Array.from({length: count}, (_, p) => String(data?.panelNames?.[p] || "All data"));
   const axisLabels = spatialAxisLabels(data);
   ctx.save();
   for (let panel = 0; panel < count; panel += 1) {
@@ -202,12 +203,11 @@ export function drawPanelChrome(ctx, width, height, data, view, options = {}) {
     ctx.font = "600 12px Inter, -apple-system, BlinkMacSystemFont, sans-serif";
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
-    const rawTitle = String(data?.panelNames?.[panel] || "All data");
     const panelN = data?.panelCounts?.[panel];
     const nText = Number.isFinite(panelN) ? `n=${panelN.toLocaleString("en-US")}` : "";
     const nReserve = nText ? measureTextWidth(ctx, nText, 6.2) + 12 : 4;
     const maxTitleChars = Math.max(12, Math.floor((right - titleX - nReserve) / 6.7));
-    const title = rawTitle.length > maxTitleChars ? `${rawTitle.slice(0, maxTitleChars - 1)}…` : rawTitle;
+    const title = compactPanelLabels(rawPanelNames, maxTitleChars)[panel];
     ctx.fillText(title, titleX, titleY);
     if (nText) {
       const titleW = measureTextWidth(ctx, title, 6.6);

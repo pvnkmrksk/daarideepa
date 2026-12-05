@@ -12,6 +12,7 @@ export {
   circularAbsDiff,
   circularMedianAngle,
   compactLetters,
+  compactPanelLabels,
   desaturateNonFlying,
   displayUnits,
   effectiveDevicePixelRatio,
@@ -31,6 +32,7 @@ export {
   speedUnitLabel,
   squareBounds,
   subplotTag,
+  truncateLabel,
   wrapDeg,
 } from "./spatial/palette_units.js";
 

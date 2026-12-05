@@ -1,8 +1,9 @@
 import {
   NATIVE_PALETTE, NON_FLYING_COLOR_BIT, NON_FLYING_OPACITY, angleColor,
-  desaturateNonFlying, displayUnits, equalScaleView, escapeHtml, formatNumber,
-  formatPhysical, formatTick, niceScaleDistance, niceTicks, panelLayout,
-  panelPane, sequentialColor, spatialAxisLabels, squareBounds, subplotTag,
+  compactPanelLabels, desaturateNonFlying, displayUnits, equalScaleView,
+  escapeHtml, formatNumber, formatPhysical, formatTick, niceScaleDistance,
+  niceTicks, panelLayout, panelPane, sequentialColor, spatialAxisLabels,
+  squareBounds, subplotTag,
 } from "./palette_units.js";
 import {panelHasBilateralTargets} from "./chrome_interaction.js";
 
@@ -103,7 +104,7 @@ function buildPanelChromeSvg(parts, layout, panel, pane, shown, data, options) {
 
   parts.push(`<rect x="${num(left)}" y="${num(top)}" width="${num(width)}" height="${num(height)}" fill="none" stroke="rgba(28,42,38,0.32)" stroke-width="1.1"/>`);
 
-  const rawTitle = String(data?.panelNames?.[panel] || "All data");
+  const rawPanelNames = Array.from({length: count}, (_, p) => String(data?.panelNames?.[p] || "All data"));
   const panelN = data?.panelCounts?.[panel];
   const titleY = Math.max(pane.cellTop + 15, top - 8);
   let titleX = left;
@@ -115,7 +116,7 @@ function buildPanelChromeSvg(parts, layout, panel, pane, shown, data, options) {
   const nText = Number.isFinite(panelN) ? `n=${panelN.toLocaleString("en-US")}` : "";
   const nReserve = nText ? nText.length * 6.2 + 12 : 4;
   const maxTitleChars = Math.max(12, Math.floor((right - titleX - nReserve) / 6.7));
-  const title = rawTitle.length > maxTitleChars ? `${rawTitle.slice(0, maxTitleChars - 1)}…` : rawTitle;
+  const title = compactPanelLabels(rawPanelNames, maxTitleChars)[panel];
   const nTspan = nText
     ? `<tspan dx="5" fill="#4c615b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="500"> ${escapeHtml(nText)}</tspan>`
     : "";

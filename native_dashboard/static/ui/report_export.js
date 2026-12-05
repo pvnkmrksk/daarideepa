@@ -1,5 +1,6 @@
 import {GROUP_SINGULAR_LABELS, escapeHtml, formatCount, formatResultantR} from "/static/ui/store.js";
 import {downloadBlob} from "/static/ui/url_recipe.js";
+import {compactPanelLabels} from "/static/spatial/palette_units.js";
 
 export const DEFAULT_SPATIAL_PANEL_WIDTH = 1120;
 export const DEFAULT_SPATIAL_PANEL_HEIGHT = 1040;
@@ -545,11 +546,13 @@ function fallbackTrajectorySvg(renderer, product, byId, formatNumber) {
     `<rect width="${totalW}" height="${totalH}" fill="#ffffff"/>`,
   ];
 
+  const rawPanelNames = Array.from({length: panelCount}, (_, p) => String(product.panelNames?.[p] || `Panel ${p + 1}`));
+  const shortTitles = compactPanelLabels(rawPanelNames, Math.max(16, Math.floor((plotW - 56) / 6.8)));
   for (let p = 0; p < panelCount; p += 1) {
     const ox = (p % cols) * cellW + padL;
     const oy = Math.floor(p / cols) * cellH + padT;
     const tag = panelCount > 1 ? String.fromCharCode(97 + p) : "";
-    const title = product.panelNames?.[p] || `Panel ${p + 1}`;
+    const title = shortTitles[p];
     const nVal = product.panelCounts?.[p];
     if (tag) {
       parts.push(`<text x="${ox - 18}" y="${oy - 10}" font-size="14" font-weight="800" fill="#12201d">${escapeHtml(tag)}</text>`);
@@ -2028,6 +2031,9 @@ export async function captureSelfContainedReport(ctx) {
       });
     }
 
+    const flowCols = products.direction ? (products.direction.panelCount <= 3 ? products.direction.panelCount : 2) : 1;
+    const flowCellW = flowCols === 1 ? 680 : (flowCols === 3 ? 460 : 620);
+    const flowMaxChars = Math.max(16, Math.floor((flowCellW - 128) / 6.9));
     const flowSnapshot = products.direction ? {
       nx: products.direction.nx,
       nz: products.direction.nz,
@@ -2035,7 +2041,7 @@ export async function captureSelfContainedReport(ctx) {
       z0: products.direction.z0,
       bin: products.direction.bin,
       panelCount: products.direction.panelCount,
-      panelNames: products.direction.panelNames,
+      panelNames: compactPanelLabels(products.direction.panelNames || [], flowMaxChars),
       panelCounts: products.direction.panelCounts || products.trajectory?.panelCounts || [],
       bounds: products.direction.bounds,
       angle: Array.from(products.direction.angle),

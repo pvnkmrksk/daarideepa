@@ -701,7 +701,7 @@ test("exportSpatialSvg mirrors outward 4.5px ticks, axis labels, a/b tags, round
   const {requireStatic} = createStaticEnv();
   const {
     TrajectoryRenderer, HeatmapRenderer, DirectionRenderer, TransitionRenderer,
-    exportSpatialSvg, setDisplayUnits,
+    drawPanelChrome, exportSpatialSvg, setDisplayUnits,
   } = requireStatic("renderers.js");
   setDisplayUnits({perData: 1, name: "cm"});
 
@@ -790,6 +790,57 @@ test("exportSpatialSvg mirrors outward 4.5px ticks, axis labels, a/b tags, round
   const dirSvg = exportSpatialSvg(dir);
   assert.match(dirSvg, />0°<\/text>/, "Direction SVG must include angular color frame markers");
   assert.match(dirSvg, />−90°<\/text>/);
+
+  // 9-panel StripeFixationConfig family-aware middle-ellipsis parity across Canvas & SVG
+  const nineNames = [
+    "GratingConfig · static · 0",
+    "GratingConfig · cw · 30",
+    "GratingConfig · ccw · -30",
+    "StripeFixationConfig · white · cylinder · down · 30",
+    "StripeFixationConfig · white · cylinder · down · -30",
+    "StripeFixationConfig · white · cylinder · up · 30",
+    "StripeFixationConfig · white · cylinder · up · -30",
+    "StripeFixationConfig · black · cylinder · up · 30",
+    "StripeFixationConfig · black · cylinder · up · -30",
+  ];
+  const nineData = {
+    panelCount: 9,
+    columns: 3,
+    panelNames: nineNames,
+    panelCounts: Array(9).fill(32),
+    nx: 2, nz: 2, x0: -20, z0: -20, bin: 20,
+    time: new Float32Array(36).fill(1),
+    count: new Uint32Array(36).fill(1),
+    bounds: {xmin: -20, xmax: 20, zmin: -20, zmax: 20},
+  };
+  const nineCtxCalls = [];
+  const nineCtx = {
+    save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+    strokeRect() {}, fillRect() {}, translate() {}, rotate() {}, strokeText() {},
+    measureText: s => ({width: String(s).length * 6.5}),
+    fillText(text) { nineCtxCalls.push(String(text)); },
+  };
+  drawPanelChrome(nineCtx, 960, 900, nineData, {xmin: -20, xmax: 20, zmin: -20, zmax: 20}, {
+    exportMode: true,
+    scaleBar: true,
+  });
+  const stripeCanvasTitles = nineCtxCalls.filter(t => t.startsWith("StripeFix"));
+  assert.equal(stripeCanvasTitles.length, 6);
+  assert.equal(new Set(stripeCanvasTitles).size, 6, `All 6 StripeFixation panels must keep unique Canvas titles: ${JSON.stringify(stripeCanvasTitles)}`);
+  assert.ok(stripeCanvasTitles.some(t => t.includes("white") && t.endsWith(" 30")));
+  assert.ok(stripeCanvasTitles.some(t => t.includes("white") && t.endsWith(" -30")));
+  assert.ok(stripeCanvasTitles.some(t => t.includes("black") && t.endsWith(" -30")));
+
+  const nineHeat = Object.assign(Object.create(HeatmapRenderer.prototype), {
+    width: 960, height: 900, metric: "time", scale: "linear", cleanMode: false,
+    valueRange: {lo: 0, hi: 1},
+    view: {xmin: -20, xmax: 20, zmin: -20, zmax: 20},
+    data: nineData,
+  });
+  const nineSvg = exportSpatialSvg(nineHeat, {columns: 3, width: 960, height: 900});
+  const stripeSvgTitles = [...nineSvg.matchAll(/<text[^>]*>(StripeFix[^<]+)<tspan/g)].map(m => m[1]);
+  assert.equal(stripeSvgTitles.length, 6);
+  assert.equal(new Set(stripeSvgTitles).size, 6, `All 6 StripeFixation panels must keep unique SVG titles: ${JSON.stringify(stripeSvgTitles)}`);
 });
 
 console.log(`PASS: ${passed} publication spatial test suites succeeded.`);
