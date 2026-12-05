@@ -11,6 +11,7 @@ from .filters import (
     _active_space_xy,
     _segment_codes_and_bounds,
     apply_filters,
+    compute_flight_motivation_metrics,
     compute_pre_retention_kinematics,
     compute_segment_flight_fraction,
     compute_segment_stats,
@@ -106,6 +107,13 @@ class FilterSpec:
     flight_only: bool = False
     min_flight_fraction: float | None = None
     flight_variance_threshold: float | None = None
+    flight_gap_fill_ms: float = 0.0
+    flight_min_bout_ms: float = 0.0
+    max_trial_flight_stops: int | None = None
+    max_run_flight_stops: int | None = None
+    max_bout_stops: int | None = None
+    max_run_stopped_trials: int | None = None
+    flight_sample_mode: str = "dim"
     solo_segment: str | int | None = None
     excluded_segments: tuple[str | int, ...] | None = None
 
@@ -149,6 +157,87 @@ def _animal_key_series(df: pd.DataFrame) -> pd.Series:
     return fly + "@" + vr
 
 
+def _evaluate_flight_gates(
+    df: pd.DataFrame,
+    *,
+    flight_only: bool = False,
+    min_flight_fraction: float | None = None,
+    flight_variance_threshold: float | None = None,
+    flight_gap_fill_ms: float = 0.0,
+    flight_min_bout_ms: float = 0.0,
+    max_trial_flight_stops: int | None = None,
+    max_run_flight_stops: int | None = None,
+    max_bout_stops: int | None = None,
+    max_run_stopped_trials: int | None = None,
+    need_status: bool = False,
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Return ``(row_segment_keep_mask, cleaned_row_status)`` over ``df``, or ``(None, None)``."""
+
+    has_frac = bool(flight_only or min_flight_fraction is not None)
+    has_stop_gates = any(
+        v is not None
+        for v in (
+            max_trial_flight_stops,
+            max_run_flight_stops,
+            max_bout_stops,
+            max_run_stopped_trials,
+        )
+    )
+    if not has_frac and not has_stop_gates and not need_status:
+        return None, None
+
+    codes, starts, ends = _segment_codes_and_bounds(df)
+    if len(starts) == 0:
+        return None, None
+
+    use_morph = float(flight_gap_fill_ms or 0.0) > 0.0 or float(flight_min_bout_ms or 0.0) > 0.0
+    if (
+        has_frac
+        and not has_stop_gates
+        and not need_status
+        and not use_morph
+        and flight_variance_threshold is None
+        and "_flight_fraction" in df.columns
+    ):
+        min_frac = float(min_flight_fraction) if min_flight_fraction is not None else 0.8
+        row_frac = pd.to_numeric(df["_flight_fraction"], errors="coerce").to_numpy(dtype=np.float64)
+        return np.isfinite(row_frac) & ((row_frac + 1e-7) >= min_frac), None
+
+    mot = compute_flight_motivation_metrics(
+        df,
+        starts,
+        ends,
+        variance_threshold=flight_variance_threshold,
+        gap_fill_ms=flight_gap_fill_ms,
+        min_bout_ms=flight_min_bout_ms,
+    )
+    if mot is None:
+        return None, None
+
+    keep_seg = np.ones(len(starts), dtype=bool)
+    if has_frac:
+        min_frac = float(min_flight_fraction) if min_flight_fraction is not None else 0.8
+        fracs = mot["flight_fraction"]
+        keep_seg &= np.isfinite(fracs) & ((fracs + 1e-7) >= min_frac)
+    if max_trial_flight_stops is not None:
+        keep_seg &= (mot["trial_bouts"] >= 1) & (mot["trial_stops"] <= int(max_trial_flight_stops))
+    if max_bout_stops is not None:
+        keep_seg &= (mot["trial_bouts"] >= 1) & (
+            mot["trial_non_flying_bouts"] <= int(max_bout_stops)
+        )
+    if max_run_flight_stops is not None:
+        keep_seg &= (mot["run_total_bouts"] >= 1) & (
+            mot["run_stops"] <= int(max_run_flight_stops)
+        )
+    if max_run_stopped_trials is not None:
+        keep_seg &= (mot["run_total_bouts"] >= 1) & (
+            mot["run_stopped_trials"] <= int(max_run_stopped_trials)
+        )
+
+    row_keep = keep_seg[codes] if (has_frac or has_stop_gates) else None
+    return row_keep, (mot["status"] if need_status else None)
+
+
 def subset_frame(
     df: pd.DataFrame,
     configs=None,
@@ -168,6 +257,15 @@ def subset_frame(
     step_name=None,
     loop_index=None,
     swap_side=None,
+    flight_only: bool = False,
+    min_flight_fraction: float | None = None,
+    flight_variance_threshold: float | None = None,
+    flight_gap_fill_ms: float = 0.0,
+    flight_min_bout_ms: float = 0.0,
+    max_trial_flight_stops: int | None = None,
+    max_run_flight_stops: int | None = None,
+    max_bout_stops: int | None = None,
+    max_run_stopped_trials: int | None = None,
 ) -> pd.DataFrame:
     """Return rows matching optional metadata and complete-segment subsets.
 
@@ -195,15 +293,30 @@ def subset_frame(
         ("LoopIndex", loop_index),
         ("SwapSide", swap_side),
     )
+    flight_row_keep, _ = _evaluate_flight_gates(
+        df,
+        flight_only=flight_only,
+        min_flight_fraction=min_flight_fraction,
+        flight_variance_threshold=flight_variance_threshold,
+        flight_gap_fill_ms=flight_gap_fill_ms,
+        flight_min_bout_ms=flight_min_bout_ms,
+        max_trial_flight_stops=max_trial_flight_stops,
+        max_run_flight_stops=max_run_flight_stops,
+        max_bout_stops=max_bout_stops,
+        max_run_stopped_trials=max_run_stopped_trials,
+    )
     if (
         all(values is None for _, values in cat_pairs)
         and not trng
         and not srng
         and not rrng
+        and flight_row_keep is None
     ):
         return df
 
     mask = pd.Series(True, index=df.index)
+    if flight_row_keep is not None:
+        mask &= flight_row_keep
     for col, values in cat_pairs:
         if values is None:
             continue
@@ -366,8 +479,49 @@ def filter_frame(
                 if resolved is not None:
                     excl_seg_ids.add(resolved)
 
-    subset = subset_frame(
+    sample_mode = str(spec.flight_sample_mode or "dim").strip().lower()
+    is_mask_mode = sample_mode == "mask"
+    flight_row_keep, cleaned_status_full = _evaluate_flight_gates(
         df,
+        flight_only=spec.flight_only,
+        min_flight_fraction=spec.min_flight_fraction,
+        flight_variance_threshold=spec.flight_variance_threshold,
+        flight_gap_fill_ms=spec.flight_gap_fill_ms,
+        flight_min_bout_ms=spec.flight_min_bout_ms,
+        max_trial_flight_stops=spec.max_trial_flight_stops,
+        max_run_flight_stops=spec.max_run_flight_stops,
+        max_bout_stops=spec.max_bout_stops,
+        max_run_stopped_trials=spec.max_run_stopped_trials,
+        need_status=is_mask_mode,
+    )
+
+    tmp_status_col = "_tmp_cleaned_flight_status"
+    work_df = df
+    if is_mask_mode and cleaned_status_full is not None:
+        work_df = df.copy()
+        work_df[tmp_status_col] = cleaned_status_full
+    if flight_row_keep is not None:
+        if work_df is df:
+            work_df = df.loc[flight_row_keep].copy()
+        else:
+            work_df = work_df.loc[flight_row_keep].copy()
+        if len(work_df) == 0:
+            empty_out = work_df.drop(columns=[tmp_status_col], errors="ignore")
+            return FilterResult(empty_out, empty_out, None)
+
+    def _clean_return(
+        f_df: pd.DataFrame | None,
+        s_df: pd.DataFrame | None,
+        st_df: pd.DataFrame | None,
+    ) -> FilterResult:
+        if f_df is not None and tmp_status_col in f_df.columns:
+            f_df = f_df.drop(columns=[tmp_status_col])
+        if s_df is not None and tmp_status_col in s_df.columns:
+            s_df = s_df.drop(columns=[tmp_status_col])
+        return FilterResult(f_df, s_df, st_df)
+
+    subset = subset_frame(
+        work_df,
         configs=spec.configs,
         vrs=spec.vrs,
         fly_ids=spec.fly_ids,
@@ -386,9 +540,9 @@ def filter_frame(
         replicate_range=spec.replicate_range,
     )
     if len(subset) == 0:
-        return FilterResult(subset, subset, None)
+        return _clean_return(subset, subset, None)
 
-    has_seg_gate = False
+    has_seg_gate = flight_row_keep is not None
     if spec.exclude_empty_rigs and "_segment_empty_rig" in subset.columns:
         subset = subset[subset["_segment_empty_rig"].to_numpy(dtype=np.uint8) == 0].copy()
         has_seg_gate = True
@@ -399,7 +553,7 @@ def filter_frame(
         subset = subset[subset["_seg_id"].astype("string") == solo_seg_id].copy()
         has_seg_gate = True
     if len(subset) == 0:
-        return FilterResult(subset, subset, None)
+        return _clean_return(subset, subset, None)
 
     if _positive(spec.min_steering_var):
         thr = float(spec.min_steering_var)
@@ -413,25 +567,7 @@ def filter_frame(
             subset = subset[keep_seg[codes_s]].copy()
         has_seg_gate = True
         if len(subset) == 0:
-            return FilterResult(subset, subset, None)
-
-    if spec.flight_only or spec.min_flight_fraction is not None:
-        min_frac = float(spec.min_flight_fraction) if spec.min_flight_fraction is not None else 0.8
-        codes_f, starts_f, ends_f = _segment_codes_and_bounds(subset)
-        if spec.flight_variance_threshold is not None or "_flight_fraction" not in subset.columns:
-            fracs = compute_segment_flight_fraction(
-                subset, starts_f, ends_f, variance_threshold=spec.flight_variance_threshold
-            )
-            if fracs is not None:
-                keep_seg = np.isfinite(fracs) & ((fracs + 1e-7) >= min_frac)
-                subset = subset[keep_seg[codes_f]].copy()
-                has_seg_gate = True
-        else:
-            row_frac = pd.to_numeric(subset["_flight_fraction"], errors="coerce").to_numpy(dtype=np.float64)
-            subset = subset[np.isfinite(row_frac) & ((row_frac + 1e-7) >= min_frac)].copy()
-            has_seg_gate = True
-        if len(subset) == 0:
-            return FilterResult(subset, subset, None)
+            return _clean_return(subset, subset, None)
 
     subset_stats = None
     if stats is not None and len(stats):
@@ -503,7 +639,20 @@ def filter_frame(
         )
     else:
         filtered = subset
-    return FilterResult(filtered, subset, subset_stats)
+
+    if is_mask_mode and len(filtered) and tmp_status_col in filtered.columns:
+        row_st = filtered[tmp_status_col].to_numpy(dtype=np.uint8)
+        filtered = filtered.loc[row_st != 1].reset_index(drop=True)
+        if subset_stats is not None:
+            if len(filtered):
+                kept_after_mask = pd.Index(filtered["_seg_id"].astype(str).unique())
+                subset_stats = subset_stats[
+                    subset_stats["seg_id"].astype(str).isin(kept_after_mask)
+                ].copy()
+            else:
+                subset_stats = subset_stats.iloc[0:0].copy()
+
+    return _clean_return(filtered, subset, subset_stats)
 
 
 def group_frames(

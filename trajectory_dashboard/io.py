@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import concurrent.futures
 import glob
 import json
 import os
@@ -71,8 +72,8 @@ _PLACEHOLDER_SEX = frozenset({
 FLIGHT_COLUMNS = ("flightDetected", "flightVarianceRadiansSquared", "flightThresholdRadiansSquared")
 TELEMETRY_EXTRA_COLUMNS = (
     "GameObjectPosY",
-    "SensPosX", "SensPosY",
-    "SensRotY", "SensRotYRad",
+    "SensPosX", "SensPosY", "SensPosZ",
+    "SensRotY", "SensRotXRad", "SensRotYRad", "SensRotZRad",
     "stepIndex", "stepName", "loopIndex", "cumulativeStep",
     "swapElapsedSec", "swapWallClock", "grayAtTrialStart", "blackSideAtTrialStart",
 )
@@ -979,7 +980,8 @@ def load_csv_fast(
         "LoopIndex", "SwapSide", "SourceFolder", "SourceFile", "_seg_id",
         "TrialIndex", "AnimalID", "SpeciesName", "OriginalCurrentTrial",
         "_placeholder_id", "_has_fly_metadata", "_vr_unconfigured",
-        "SensPosX", "SensPosY", "SensRotY", "SensRotYRad",
+        "SensPosX", "SensPosY", "SensPosZ",
+        "SensRotY", "SensRotXRad", "SensRotYRad", "SensRotZRad",
         *FLIGHT_COLUMNS,
     }
     numeric_keep = {
@@ -991,7 +993,10 @@ def load_csv_fast(
         and not df[col].isna().all()
     }
     # Drop all-NaN optional telemetry columns so minimal CSVs stay slim
-    for opt_num in ("GameObjectPosY", "SensPosX", "SensPosY", "SensRotY", "SensRotYRad"):
+    for opt_num in (
+        "GameObjectPosY", "SensPosX", "SensPosY", "SensPosZ",
+        "SensRotY", "SensRotXRad", "SensRotYRad", "SensRotZRad",
+    ):
         if opt_num in df.columns and df[opt_num].isna().all():
             base_keep.discard(opt_num)
 
@@ -1006,7 +1011,12 @@ def load_csv_fast(
     return df
 
 
-def load_dataset(pattern: str) -> TrajectoryDataset:
+def load_dataset(
+    pattern: str,
+    *,
+    row_budget: int | None = None,
+    include_numeric: bool = True,
+) -> TrajectoryDataset:
     """Load all compatible CSVs matching `pattern` into a sorted `TrajectoryDataset`."""
 
     discovered = find_csv_files(pattern)
@@ -1018,17 +1028,16 @@ def load_dataset(pattern: str) -> TrajectoryDataset:
     if not files:
         return TrajectoryDataset(None, None, [], pattern)
 
-    frames = []
     metadata = []
+    meta_by_folder: dict[str, dict] = {}
     seen_folders = set()
     for path in files:
-        frame = load_csv_fast(path, source_key=preflight.source_keys.get(path))
-        if frame is not None:
-            frames.append(frame)
         folder = os.path.dirname(path)
         if folder not in seen_folders:
             seen_folders.add(folder)
-            metadata.append(load_folder_metadata(folder))
+            m = load_folder_metadata(folder)
+            metadata.append(m)
+            meta_by_folder[folder] = m
 
     if seen_folders:
         streaming_configs = discover_streaming_assets_configs(seen_folders, loads_tolerant)
@@ -1036,63 +1045,253 @@ def load_dataset(pattern: str) -> TrajectoryDataset:
             for m in metadata:
                 m["streaming_configs"] = streaming_configs
 
+    from .filters import (
+        _extract_raw_flight_arrays,
+        _segment_codes_and_bounds,
+        compute_pre_retention_kinematics,
+        compute_segment_stats,
+        compute_tortuosity,
+        smoothed_velocity,
+        velocity_all,
+    )
+    from .retention import (
+        allocate_file_quotas,
+        segment_boundaries_from_labels,
+        segment_endpoint_keep,
+    )
+
+    use_budget = row_budget is not None and int(row_budget) > 0
+    quotas = (
+        allocate_file_quotas(files, int(row_budget), preflight.estimated_rows)
+        if use_budget
+        else {}
+    )
+    workers = min(8, max(1, int(os.environ.get("TRAJ_LOAD_WORKERS", "2"))))
+
+    def _load_one(item: tuple[int, str]):
+        idx, path = item
+        frame = load_csv_fast(
+            path,
+            include_numeric=include_numeric,
+            source_key=preflight.source_keys.get(path),
+        )
+        if frame is None:
+            return idx, None, None
+        if not use_budget:
+            return idx, frame, None
+
+        raw_speed = velocity_all(frame)
+        speed = smoothed_velocity(frame, window=10, raw_speed=raw_speed)
+        tortuosity = compute_tortuosity(frame)
+        f_stats = compute_segment_stats(frame, speed=speed, tortuosity=tortuosity)
+
+        seg_col = frame["_seg_id"]
+        raw_seg = (
+            seg_col.cat.codes.to_numpy()
+            if isinstance(seg_col.dtype, pd.CategoricalDtype)
+            else seg_col.to_numpy()
+        )
+        starts_f, ends_f = segment_boundaries_from_labels(raw_seg)
+        lens_f = ends_f - starts_f
+        kin_f = compute_pre_retention_kinematics(frame, starts_f, ends_f)
+        first_f = frame.iloc[starts_f]
+        unconf_f = (
+            first_f["_vr_unconfigured"].to_numpy(dtype=bool)
+            if "_vr_unconfigured" in first_f
+            else np.zeros(len(starts_f), dtype=bool)
+        )
+        has_meta_f = (
+            first_f["_has_fly_metadata"].to_numpy(dtype=bool)
+            if "_has_fly_metadata" in first_f
+            else np.zeros(len(starts_f), dtype=bool)
+        )
+        is_ph_f = (
+            first_f["_placeholder_id"].to_numpy(dtype=bool)
+            if "_placeholder_id" in first_f
+            else np.zeros(len(starts_f), dtype=bool)
+        )
+        dist_f = (
+            f_stats["distance_walked"].to_numpy(dtype=np.float64)
+            if len(f_stats)
+            else np.zeros(len(starts_f))
+        )
+        still_f = (
+            (dist_f <= 1e-5)
+            & (kin_f["sensor_span"] <= 1e-5)
+            & (np.nan_to_num(kin_f["steering_var"], nan=0.0) <= 1e-6)
+        )
+        empty_f = (unconf_f | (has_meta_f & is_ph_f & still_f)).astype(np.uint8)
+
+        frame["_smoothed_velocity"] = np.asarray(speed, dtype=np.float32)
+        frame["_raw_velocity"] = np.asarray(raw_speed, dtype=np.float32)
+        frame["_local_tortuosity"] = np.asarray(tortuosity, dtype=np.float32)
+        frame["_segment_empty_rig"] = np.repeat(empty_f, lens_f)
+        frame["_segment_steering_var"] = np.repeat(kin_f["steering_var"], lens_f)
+
+        quota = quotas.get(path)
+        keep = segment_endpoint_keep(raw_seg, quota) if (quota and len(frame) > quota) else None
+
+        times_ns = frame["Current Time"].to_numpy(dtype="datetime64[ns]").view("int64")
+        f_meta = meta_by_folder.get(os.path.dirname(path))
+        extracted = _extract_raw_flight_arrays(
+            frame, starts_f, ends_f, times_ns, metadata=f_meta
+        )
+        flight_frac_f = None
+        if extracted is not None:
+            raw_st, var_arr, span_w = extracted
+            dur_f = (times_ns[ends_f - 1] - times_ns[starts_f]) / 1e9
+            obs_f = np.add.reduceat(span_w * (raw_st != 0), starts_f)
+            fly_f = np.add.reduceat(span_w * (raw_st == 2), starts_f)
+            flight_frac_f = np.divide(
+                fly_f,
+                dur_f,
+                out=np.full(len(starts_f), np.nan, dtype=np.float64),
+                where=(obs_f > 0) & (dur_f > 0),
+            )
+            frame["_flight_status"] = raw_st
+            frame["_flight_fraction"] = np.repeat(flight_frac_f.astype(np.float32), lens_f)
+            if var_arr is not None:
+                frame["_flight_variance"] = var_arr.astype(np.float32)
+                weights = span_w * np.isfinite(var_arr)
+                if keep is not None:
+                    kept = np.flatnonzero(keep)
+                    if len(kept):
+                        weights[kept] = np.add.reduceat(weights, kept)
+                frame["_flight_variance_seconds"] = weights.astype(np.float32)
+            frame.drop(columns=list(FLIGHT_COLUMNS), errors="ignore", inplace=True)
+
+        if len(f_stats) == len(starts_f):
+            f_stats["orientation_r"] = kin_f["orientation_r"]
+            f_stats["movement_r"] = kin_f["movement_r"]
+            f_stats["steering_var"] = kin_f["steering_var"]
+            f_stats["empty_rig"] = empty_f
+            if flight_frac_f is not None:
+                f_stats["flight_fraction"] = flight_frac_f
+
+        frame.drop(
+            columns=[
+                "SensPosZ", "SensRotY", "SensRotXRad", "SensRotYRad", "SensRotZRad",
+                "_has_fly_metadata", "_vr_unconfigured",
+            ],
+            errors="ignore",
+            inplace=True,
+        )
+        if keep is not None:
+            frame = frame.loc[keep].copy()
+        return idx, frame, f_stats
+
+    if len(files) > 1 and workers > 1:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(workers, len(files)),
+            thread_name_prefix="traj-load",
+        ) as pool:
+            futs = [pool.submit(_load_one, item) for item in enumerate(files)]
+            loaded = [f.result() for f in concurrent.futures.as_completed(futs)]
+        loaded.sort(key=lambda item: item[0])
+    else:
+        loaded = [_load_one(item) for item in enumerate(files)]
+
+    frames = [item[1] for item in loaded if item[1] is not None]
     if not frames:
         return TrajectoryDataset(None, None, metadata, pattern)
 
     df = pd.concat(frames, ignore_index=True)
-    concatenate_restarted_trials(df)
-    df = sort_frame_for_segments(df)
 
-    from .filters import (
-        _segment_codes_and_bounds,
-        compute_pre_retention_kinematics,
-        compute_segment_flight_fraction,
-        compute_segment_stats,
-    )
+    if use_budget:
+        stat_parts = [item[2] for item in loaded if item[2] is not None]
+        seg_pre = df["_seg_id"]
+        raw_pre = (
+            seg_pre.cat.codes.to_numpy()
+            if isinstance(seg_pre.dtype, pd.CategoricalDtype)
+            else seg_pre.to_numpy()
+        )
+        head_idx, _ = segment_boundaries_from_labels(raw_pre)
+        old_ids = df["_seg_id"].iloc[head_idx].astype(str).tolist()
+        concatenate_restarted_trials(df)
+        new_ids = df["_seg_id"].iloc[head_idx].astype(str).tolist()
+        seg_id_map = dict(zip(old_ids, new_ids)) if old_ids != new_ids else {}
+        df.drop(columns=["_placeholder_id"], errors="ignore", inplace=True)
+        df = sort_frame_for_segments(df)
+        stats = pd.concat(stat_parts, ignore_index=True) if stat_parts else compute_segment_stats(df)
+        if len(stats) and seg_id_map:
+            cur_s = stats["seg_id"].astype(str)
+            stats["seg_id"] = cur_s.map(seg_id_map).fillna(cur_s)
+        _, final_starts, _ = _segment_codes_and_bounds(df)
+        ordered_ids = df["_seg_id"].iloc[final_starts].astype(str).tolist()
+        if len(stats) and ordered_ids:
+            stats = (
+                stats.assign(_k=stats["seg_id"].astype(str))
+                .drop_duplicates("_k", keep="last")
+                .set_index("_k")
+                .reindex(ordered_ids)
+                .reset_index(drop=True)
+            )
+    else:
+        concatenate_restarted_trials(df)
+        df = sort_frame_for_segments(df)
 
-    stats = compute_segment_stats(df)
-    _, starts, ends = _segment_codes_and_bounds(df)
-    lens = ends - starts
-    kin = compute_pre_retention_kinematics(df, starts, ends)
-    first_rows = df.iloc[starts]
-    unconf = (
-        first_rows["_vr_unconfigured"].to_numpy(dtype=bool)
-        if "_vr_unconfigured" in first_rows
-        else np.zeros(len(starts), dtype=bool)
-    )
-    has_meta = (
-        first_rows["_has_fly_metadata"].to_numpy(dtype=bool)
-        if "_has_fly_metadata" in first_rows
-        else np.zeros(len(starts), dtype=bool)
-    )
-    is_ph = (
-        first_rows["_placeholder_id"].to_numpy(dtype=bool)
-        if "_placeholder_id" in first_rows
-        else np.zeros(len(starts), dtype=bool)
-    )
-    dist_vals = stats["distance_walked"].to_numpy(dtype=np.float64) if len(stats) else np.zeros(len(starts))
-    still = (
-        (dist_vals <= 1e-5)
-        & (kin["sensor_span"] <= 1e-5)
-        & (np.nan_to_num(kin["steering_var"], nan=0.0) <= 1e-6)
-    )
-    empty_rig = (unconf | (has_meta & is_ph & still)).astype(np.uint8)
-    flight_frac = compute_segment_flight_fraction(df, starts, ends)
+        stats = compute_segment_stats(df)
+        _, starts, ends = _segment_codes_and_bounds(df)
+        lens = ends - starts
+        kin = compute_pre_retention_kinematics(df, starts, ends)
+        first_rows = df.iloc[starts]
+        unconf = (
+            first_rows["_vr_unconfigured"].to_numpy(dtype=bool)
+            if "_vr_unconfigured" in first_rows
+            else np.zeros(len(starts), dtype=bool)
+        )
+        has_meta = (
+            first_rows["_has_fly_metadata"].to_numpy(dtype=bool)
+            if "_has_fly_metadata" in first_rows
+            else np.zeros(len(starts), dtype=bool)
+        )
+        is_ph = (
+            first_rows["_placeholder_id"].to_numpy(dtype=bool)
+            if "_placeholder_id" in first_rows
+            else np.zeros(len(starts), dtype=bool)
+        )
+        dist_vals = stats["distance_walked"].to_numpy(dtype=np.float64) if len(stats) else np.zeros(len(starts))
+        still = (
+            (dist_vals <= 1e-5)
+            & (kin["sensor_span"] <= 1e-5)
+            & (np.nan_to_num(kin["steering_var"], nan=0.0) <= 1e-6)
+        )
+        empty_rig = (unconf | (has_meta & is_ph & still)).astype(np.uint8)
 
-    df["_segment_empty_rig"] = np.repeat(empty_rig, lens)
-    df["_segment_steering_var"] = np.repeat(kin["steering_var"], lens)
-    if flight_frac is not None:
-        df["_flight_fraction"] = np.repeat(flight_frac.astype(np.float32), lens)
-    if len(stats) == len(starts):
-        stats["orientation_r"] = kin["orientation_r"]
-        stats["movement_r"] = kin["movement_r"]
-        stats["steering_var"] = kin["steering_var"]
-        stats["empty_rig"] = empty_rig
+        times_ns = df["Current Time"].to_numpy(dtype="datetime64[ns]").view("int64")
+        extracted = _extract_raw_flight_arrays(df, starts, ends, times_ns, metadata=metadata)
+        flight_frac = None
+        if extracted is not None:
+            raw_st, var_arr, span_w = extracted
+            dur = (times_ns[ends - 1] - times_ns[starts]) / 1e9
+            obs = np.add.reduceat(span_w * (raw_st != 0), starts)
+            fly = np.add.reduceat(span_w * (raw_st == 2), starts)
+            flight_frac = np.divide(
+                fly,
+                dur,
+                out=np.full(len(starts), np.nan, dtype=np.float64),
+                where=(obs > 0) & (dur > 0),
+            )
+            df["_flight_status"] = raw_st
+            if var_arr is not None:
+                df["_flight_variance"] = var_arr.astype(np.float32)
+                df["_flight_variance_seconds"] = (span_w * np.isfinite(var_arr)).astype(np.float32)
+
+        df["_segment_empty_rig"] = np.repeat(empty_rig, lens)
+        df["_segment_steering_var"] = np.repeat(kin["steering_var"], lens)
         if flight_frac is not None:
-            stats["flight_fraction"] = flight_frac
+            df["_flight_fraction"] = np.repeat(flight_frac.astype(np.float32), lens)
+        if len(stats) == len(starts):
+            stats["orientation_r"] = kin["orientation_r"]
+            stats["movement_r"] = kin["movement_r"]
+            stats["steering_var"] = kin["steering_var"]
+            stats["empty_rig"] = empty_rig
+            if flight_frac is not None:
+                stats["flight_fraction"] = flight_frac
 
-    # Drop internal empty-rig helper flags once _segment_empty_rig is materialized
-    df.drop(columns=["_placeholder_id", "_has_fly_metadata", "_vr_unconfigured"], errors="ignore", inplace=True)
+        # Drop internal empty-rig helper flags once _segment_empty_rig is materialized
+        df.drop(columns=["_placeholder_id", "_has_fly_metadata", "_vr_unconfigured"], errors="ignore", inplace=True)
+
     for col in (
         "ConfigFile", "SceneName", "VR", "FlyID", "AnimalID", "SpeciesName",
         "Sex", "SessionComment", "ExperimenterName", "StepName", "LoopIndex",

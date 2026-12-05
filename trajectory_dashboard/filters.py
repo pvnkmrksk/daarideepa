@@ -217,6 +217,10 @@ def compute_tortuosity(
     return np.where(np.isfinite(out), np.maximum(1.0, out), np.nan)
 
 
+_FLIGHT_HINT_TOKENS = ("migration", "milkyway", "flight", "rekkefly", "dhhm", "agl")
+_WALKING_HINT_TOKENS = ("navrug", "hejjetrac", "treadmill", "walking")
+
+
 def is_differential_steering_rad(
     df: pd.DataFrame,
     srad: np.ndarray | None = None,
@@ -248,6 +252,139 @@ def is_differential_steering_rad(
             if float(np.median(np.abs((sx[idx] - sy[idx]) - srad[idx]))) <= 1e-3:
                 return True
     return bool(float(np.nanmin(srad[active])) < -1e-2)
+
+
+def _extract_label_hints(df: pd.DataFrame, metadata: list[dict] | dict | None = None) -> list[str]:
+    hints: list[str] = []
+    for col in ("SceneName", "Scene", "CurrentSequenceScene", "ConfigFile", "SourceFolder", "SourceFile"):
+        if col not in df.columns:
+            continue
+        series = df[col]
+        if isinstance(series.dtype, pd.CategoricalDtype):
+            vals = [str(v) for v in series.cat.categories[:32]]
+        else:
+            vals = [str(v) for v in series.dropna().unique()[:32]]
+        for v in vals:
+            low = v.strip().lower()
+            if low and low != "unknown":
+                hints.append(low)
+    meta_items = (
+        [metadata]
+        if isinstance(metadata, dict)
+        else (list(metadata) if isinstance(metadata, (list, tuple)) else [])
+    )
+    for item in meta_items:
+        if not isinstance(item, dict):
+            continue
+        for k in ("folder", "folder_label"):
+            val = item.get(k)
+            if val:
+                hints.append(str(val).lower())
+        for cfg_name in (item.get("configs") or {}):
+            hints.append(str(cfg_name).lower())
+        for seq_cfg in item.get("sequence_order") or []:
+            hints.append(str(seq_cfg).lower())
+    return hints
+
+
+def is_rekkefly_flight_rig(
+    df: pd.DataFrame,
+    srad: np.ndarray | None = None,
+    *,
+    metadata: list[dict] | dict | None = None,
+) -> bool:
+    """Return True when ``df`` comes from a Rekkefly tethered-flight rig (including 0%-flying runs).
+
+    Recognizes active WBA steering via :func:`is_differential_steering_rad` AND
+    unmotivated 0%-flying Rekkefly sessions (such as ``Nick/Migration/20250926_221615``,
+    where ``SensRotYRad == 0`` everywhere) while keeping HejjéTrac walking runs
+    (e.g. ``Julius/Navrug`` or ``[0, 2π)`` ball yaw / ``|SensPos| > 5``) classified
+    as walking.
+    """
+
+    if df is None or len(df) == 0:
+        return False
+    if srad is None:
+        if "SensRotYRad" not in df.columns:
+            return False
+        srad = pd.to_numeric(df["SensRotYRad"], errors="coerce").to_numpy(dtype=np.float64)
+    srad_fin = np.isfinite(srad)
+    if not srad_fin.any():
+        return False
+    if is_differential_steering_rad(df, srad):
+        return True
+
+    # If SensRotYRad has active variance yet failed is_differential_steering_rad,
+    # it is integrated [0, 2π) ball yaw from a walking rig, never a flight rig.
+    active = srad_fin & (np.abs(srad) > 1e-6)
+    if int(active.sum()) >= 2 and float(np.nanstd(srad)) > 1e-5:
+        return False
+
+    if "SensPosZ" in df.columns:
+        spz = pd.to_numeric(df["SensPosZ"], errors="coerce").to_numpy(dtype=np.float64)
+        fin_spz = spz[np.isfinite(spz)]
+        if fin_spz.size and float(np.max(np.abs(fin_spz))) > 1e-6:
+            return False
+
+    for scol in ("SensPosX", "SensPosY"):
+        if scol in df.columns:
+            sv = pd.to_numeric(df[scol], errors="coerce").to_numpy(dtype=np.float64)
+            fin_sv = sv[np.isfinite(sv)]
+            if fin_sv.size and float(np.max(np.abs(fin_sv))) > 5.0:
+                return False
+
+    for rcol in ("SensRotXRad", "SensRotZRad"):
+        if rcol in df.columns:
+            rv = pd.to_numeric(df[rcol], errors="coerce").to_numpy(dtype=np.float64)
+            fin_rv = rv[np.isfinite(rv)]
+            if fin_rv.size and float(np.max(np.abs(fin_rv))) > 1e-4:
+                return False
+
+    hints = _extract_label_hints(df, metadata)
+    if any(any(wtok in h for wtok in _WALKING_HINT_TOKENS) for h in hints):
+        return False
+
+    meta_items = (
+        [metadata]
+        if isinstance(metadata, dict)
+        else (list(metadata) if isinstance(metadata, (list, tuple)) else [])
+    )
+    has_flight_cfg = False
+    has_walking_init_y = False
+    for item in meta_items:
+        if not isinstance(item, dict):
+            continue
+        for cfg_dict in (item.get("configs") or {}, item.get("streaming_configs") or {}):
+            if not isinstance(cfg_dict, dict):
+                continue
+            for cfg in cfg_dict.values():
+                if not isinstance(cfg, dict):
+                    continue
+                if cfg.get("aglHeight") is not None or cfg.get("windSpeed") is not None:
+                    has_flight_cfg = True
+                init_pos = cfg.get("initialPosition")
+                if isinstance(init_pos, dict) and init_pos.get("y") is not None:
+                    try:
+                        iy = float(init_pos["y"])
+                        if abs(iy) > 2.0:
+                            has_flight_cfg = True
+                        elif abs(iy) <= 1.5:
+                            has_walking_init_y = True
+                    except (TypeError, ValueError):
+                        pass
+    if has_flight_cfg:
+        return True
+
+    if any(any(ftok in h for ftok in _FLIGHT_HINT_TOKENS) for h in hints):
+        return True
+
+    if not has_walking_init_y and "GameObjectPosY" in df.columns:
+        y = pd.to_numeric(df["GameObjectPosY"], errors="coerce").to_numpy(dtype=np.float64)
+        fin_y = y[np.isfinite(y)]
+        if fin_y.size and float(np.max(np.abs(fin_y))) > 2.0:
+            return True
+
+    return False
 
 
 def compute_pre_retention_kinematics(
@@ -319,7 +456,7 @@ def compute_pre_retention_kinematics(
     if "SensRotYRad" in df.columns:
         srad = pd.to_numeric(df["SensRotYRad"], errors="coerce").to_numpy(dtype=np.float64)
         srad_fin = np.isfinite(srad)
-        if is_differential_steering_rad(df, srad):
+        if is_rekkefly_flight_rig(df, srad):
             used_rad_sensor = True
             c_n = np.add.reduceat(srad_fin.astype(np.int64), starts)
             c_s1 = np.add.reduceat(np.where(srad_fin, srad, 0.0), starts)
@@ -497,6 +634,8 @@ def _rolling_time_variance_rad2(
     lens = ends - starts
     seg_codes = np.repeat(np.arange(len(starts), dtype=np.int64), lens)
     seg_start_row = np.repeat(starts, lens)
+    seg_end_row = np.repeat(ends, lens)
+    seg_len_row = np.repeat(lens, lens)
     t_rel = t_sec - t_sec[seg_start_row]
     max_span = max(1000.0, float(np.nanmax(t_rel)) * 4.0 + window_sec * 4.0)
     composite = seg_codes.astype(np.float64) * max_span + t_rel
@@ -514,10 +653,15 @@ def _rolling_time_variance_rad2(
     ccnt = np.concatenate(([0], np.cumsum(valid.astype(np.int64))))
 
     cnt = ccnt[hi] - ccnt[anchor]
+    warmup = (cnt < 3) & (seg_len_row >= 2)
+    if warmup.any():
+        hi = np.where(warmup, np.minimum(seg_end_row, anchor + 3), hi)
+        cnt = ccnt[hi] - ccnt[anchor]
     s1 = cs1[hi] - cs1[anchor]
     s2 = cs2[hi] - cs2[anchor]
     out = np.full(n, np.nan, dtype=np.float32)
-    ok = cnt >= 3
+    min_req = np.where(seg_len_row == 2, 2, 3)
+    ok = cnt >= min_req
     if ok.any():
         mean = s1[ok] / cnt[ok]
         var = np.maximum(0.0, s2[ok] / cnt[ok] - mean * mean)
@@ -525,53 +669,200 @@ def _rolling_time_variance_rad2(
     return out
 
 
-def compute_segment_flight_fraction(
-    df: pd.DataFrame,
-    starts: np.ndarray | None = None,
-    ends: np.ndarray | None = None,
-    *,
-    variance_threshold: float | None = None,
-) -> np.ndarray | None:
-    """Compute per-segment flying fraction (0..1) from explicit or Rekkefly WBA telemetry.
+def _midpoint_row_dt_seconds(
+    times_s: np.ndarray,
+    starts: np.ndarray,
+    ends: np.ndarray,
+) -> np.ndarray:
+    """Compute per-row midpoint durations in seconds summing exactly to segment durations."""
 
-    Returns ``None`` when neither explicit MATREX flight columns nor Rekkefly
-    differential ``SensRotYRad`` telemetry exist on ``df``.
+    n = len(times_s)
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+    out = np.zeros(n, dtype=np.float64)
+    if n >= 2:
+        if n >= 3:
+            out[1:-1] = 0.5 * (times_s[2:] - times_s[:-2])
+        lens = ends - starts
+        multi = lens >= 2
+        if multi.any():
+            m_starts = starts[multi]
+            m_ends = ends[multi]
+            out[m_starts] = 0.5 * (times_s[m_starts + 1] - times_s[m_starts])
+            out[m_ends - 1] = 0.5 * (times_s[m_ends - 1] - times_s[m_ends - 2])
+        single = lens < 2
+        if single.any():
+            out[starts[single]] = 0.0
+    out = np.where(np.isfinite(out) & (out > 0.0), out, 0.0)
+    return out
+
+
+def _rle_segments(
+    status: np.ndarray,
+    is_seg_start: np.ndarray,
+    seg_codes: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized run-length encoding of ``status`` bounded within segments."""
+
+    n = len(status)
+    if n == 0:
+        empty_i = np.zeros(0, dtype=np.int64)
+        return empty_i, empty_i, np.zeros(0, dtype=np.uint8), empty_i
+    run_break = np.empty(n, dtype=bool)
+    run_break[0] = True
+    if n > 1:
+        run_break[1:] = is_seg_start[1:] | (status[1:] != status[:-1])
+    r_starts = np.flatnonzero(run_break)
+    r_ends = np.concatenate((r_starts[1:], np.array([n], dtype=np.int64)))
+    return r_starts, r_ends, status[r_starts], seg_codes[r_starts]
+
+
+def clean_flight_status_morphology(
+    status: np.ndarray,
+    times_s: np.ndarray,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    gap_fill_ms: float = 250.0,
+    min_bout_ms: float = 300.0,
+    *,
+    row_dt: np.ndarray | None = None,
+) -> np.ndarray:
+    """Apply 1-D continuous-time binary Closing (dilate->erode) then Opening (erode->dilate).
+
+    Only measured intervals (``status == 1`` not-flying, ``status == 2`` flying)
+    participate; unmeasured ``status == 0`` samples remain ``0``.
+    - **Closing (``gap_fill_ms > 0``):** Any internal contiguous ``status == 1`` run
+      strictly flanked on both sides within ``[start, end)`` by ``status == 2`` whose
+      duration ``< gap_fill_ms / 1000.0`` is bridged to ``status == 2``.
+    - **Opening (``min_bout_ms > 0``):** Any contiguous ``status == 2`` bout whose
+      duration ``< min_bout_ms / 1000.0`` (when segment duration ``>= min_bout_ms / 1000.0``)
+      is eroded to ``status == 1`` while preserving 100%-flying segments intact.
     """
 
-    if df is None or len(df) == 0:
-        return None
+    out = np.asarray(status, dtype=np.uint8).copy()
+    n = len(out)
+    gap_fill_s = max(0.0, float(gap_fill_ms or 0.0)) / 1000.0
+    min_bout_s = max(0.0, float(min_bout_ms or 0.0)) / 1000.0
+    if n == 0 or len(starts) == 0 or (gap_fill_s <= 0.0 and min_bout_s <= 0.0):
+        return out
+
+    t_arr = np.asarray(times_s, dtype=np.float64)
+    starts_arr = np.asarray(starts, dtype=np.int64)
+    ends_arr = np.asarray(ends, dtype=np.int64)
+    lens = ends_arr - starts_arr
+    n_segs = len(starts_arr)
+    seg_codes = np.repeat(np.arange(n_segs, dtype=np.int64), lens)
+    is_seg_start = np.zeros(n, dtype=bool)
+    non_empty = lens > 0
+    if non_empty.any():
+        is_seg_start[starts_arr[non_empty]] = True
+
+    dt = (
+        _midpoint_row_dt_seconds(t_arr, starts_arr, ends_arr)
+        if row_dt is None
+        else np.maximum(0.0, np.asarray(row_dt, dtype=np.float64))
+    )
+    csum_dt = np.concatenate(([0.0], np.cumsum(dt, dtype=np.float64)))
+    seg_durs = np.zeros(n_segs, dtype=np.float64)
+    multi = lens >= 2
+    if multi.any():
+        seg_durs[multi] = np.maximum(
+            0.0, t_arr[ends_arr[multi] - 1] - t_arr[starts_arr[multi]]
+        )
+
+    if gap_fill_s > 0.0:
+        r_starts, r_ends, r_vals, r_segs = _rle_segments(out, is_seg_start, seg_codes)
+        if len(r_starts) >= 3:
+            r_durs = csum_dt[r_ends] - csum_dt[r_starts]
+            fill_runs = np.zeros(len(r_starts), dtype=bool)
+            fill_runs[1:-1] = (
+                (r_vals[1:-1] == 1)
+                & (r_vals[:-2] == 2)
+                & (r_vals[2:] == 2)
+                & (r_segs[:-2] == r_segs[1:-1])
+                & (r_segs[2:] == r_segs[1:-1])
+                & (r_durs[1:-1] < gap_fill_s - 1e-7)
+            )
+            if fill_runs.any():
+                out = np.repeat(
+                    np.where(fill_runs, np.uint8(2), r_vals), r_ends - r_starts
+                )
+
+    if min_bout_s > 0.0:
+        r_starts, r_ends, r_vals, r_segs = _rle_segments(out, is_seg_start, seg_codes)
+        if len(r_starts) >= 1:
+            r_durs = csum_dt[r_ends] - csum_dt[r_starts]
+            r_seg_durs = seg_durs[r_segs]
+            is_full_seg = (r_starts == starts_arr[r_segs]) & (r_ends == ends_arr[r_segs])
+            erode_runs = (
+                (r_vals == 2)
+                & ~is_full_seg
+                & (r_seg_durs >= min_bout_s - 1e-7)
+                & (r_durs < min_bout_s - 1e-7)
+            )
+            if erode_runs.any():
+                out = np.repeat(
+                    np.where(erode_runs, np.uint8(1), r_vals), r_ends - r_starts
+                )
+
+    return out
+
+
+def _extract_raw_flight_arrays(
+    df: pd.DataFrame,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    times_ns: np.ndarray,
+    *,
+    variance_threshold: float | None = None,
+    metadata: list[dict] | dict | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray] | None:
+    """Resolve raw ``(status, variance, span_weights)`` from precomputed, MATREX, or Rekkefly columns."""
+
+    n = len(df)
+    span = np.zeros(n, dtype=np.float64)
+    if n > 1:
+        span[:-1] = np.diff(times_ns) / 1e9
+    if len(ends):
+        span[ends - 1] = 0.0
+    span[(span <= 0) | (span > 1)] = 0.0
+
+    # 1. Pre-materialized flight columns on TrajectoryDataset / NativeDataset frames
+    if "_flight_status" in df.columns or "_flight_variance" in df.columns:
+        variance = None
+        if "_flight_variance" in df.columns:
+            variance = pd.to_numeric(df["_flight_variance"], errors="coerce").to_numpy(dtype=np.float64)
+            variance[(variance < 0) | ~np.isfinite(variance)] = np.nan
+        weights = (
+            pd.to_numeric(df["_flight_variance_seconds"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            if "_flight_variance_seconds" in df.columns
+            else span
+        )
+        if variance_threshold is not None and variance is not None and np.isfinite(variance).any():
+            thr32 = np.float32(variance_threshold)
+            var32 = variance.astype(np.float32)
+            status = np.where(np.isfinite(var32), 1 + (var32 > thr32), 0).astype(np.uint8)
+            return status, variance, weights
+        if "_flight_status" in df.columns:
+            status = pd.to_numeric(df["_flight_status"], errors="coerce").fillna(0).to_numpy(dtype=np.uint8)
+            if status.any() or (variance is not None and np.isfinite(variance).any()):
+                return status, variance, weights
+
+    # 2. Explicit MATREX CSV flight columns
     has_explicit = (
         "flightDetected" in df.columns or "flightVarianceRadiansSquared" in df.columns
     )
-    srad = None
-    has_rekkefly_rad = False
-    if not has_explicit and "SensRotYRad" in df.columns:
-        srad = pd.to_numeric(df["SensRotYRad"], errors="coerce").to_numpy(dtype=np.float64)
-        if is_differential_steering_rad(df, srad):
-            has_rekkefly_rad = True
-    if not has_explicit and not has_rekkefly_rad:
-        return None
-
-    if starts is None or ends is None:
-        _, starts, ends = _segment_codes_and_bounds(df)
-    times = df["Current Time"].to_numpy(dtype="datetime64[ns]").view("int64")
-    duration = (times[ends - 1] - times[starts]) / 1e9
-    span = np.zeros(len(df), dtype=np.float64)
-    if len(df) > 1:
-        span[:-1] = np.diff(times) / 1e9
-    span[ends - 1] = 0.0
-    span[(span <= 0) | (span > 1)] = 0.0
-
-    variance = None
     if has_explicit:
+        variance = None
         if "flightVarianceRadiansSquared" in df.columns:
             variance = pd.to_numeric(
                 df["flightVarianceRadiansSquared"], errors="coerce"
             ).to_numpy(dtype=np.float64)
             variance[(variance < 0) | ~np.isfinite(variance)] = np.nan
         if variance_threshold is not None and variance is not None:
-            thr = float(variance_threshold)
-            status = np.where(np.isfinite(variance), 1 + (variance > thr), 0).astype(np.uint8)
+            thr32 = np.float32(variance_threshold)
+            var32 = variance.astype(np.float32)
+            status = np.where(np.isfinite(var32), 1 + (var32 > thr32), 0).astype(np.uint8)
         elif "flightDetected" in df.columns:
             values = df["flightDetected"]
             if pd.api.types.is_bool_dtype(values.dtype):
@@ -587,28 +878,167 @@ def compute_segment_flight_fraction(
                 )
         else:
             threshold: float | np.ndarray = 0.01
-            if variance_threshold is not None:
-                threshold = float(variance_threshold)
-            elif "flightThresholdRadiansSquared" in df.columns:
+            if "flightThresholdRadiansSquared" in df.columns:
                 thresholds = pd.to_numeric(
                     df["flightThresholdRadiansSquared"], errors="coerce"
                 ).to_numpy(dtype=np.float64)
                 threshold = np.where(np.isfinite(thresholds) & (thresholds >= 0), thresholds, 0.01)
             status = np.where(np.isfinite(variance), 1 + (variance > threshold), 0).astype(np.uint8)
-    else:
-        assert srad is not None
-        variance = _rolling_time_variance_rad2(srad, times, starts, ends, window_sec=1.0)
-        thr = float(variance_threshold) if variance_threshold is not None else 0.01
-        status = np.where(np.isfinite(variance), 1 + (variance > thr), 0).astype(np.uint8)
+        return status, variance, span
 
-    observed = np.add.reduceat(span * (status != 0), starts)
-    flying = np.add.reduceat(span * (status == 2), starts)
-    return np.divide(
-        flying,
-        duration,
-        out=np.full(len(starts), np.nan, dtype=np.float64),
-        where=(observed > 0) & (duration > 0),
+    # 3. Rekkefly WBA SensRotYRad telemetry (including 0%-flying unmotivated sessions)
+    if "SensRotYRad" in df.columns:
+        srad = pd.to_numeric(df["SensRotYRad"], errors="coerce").to_numpy(dtype=np.float64)
+        if is_rekkefly_flight_rig(df, srad, metadata=metadata):
+            var32 = _rolling_time_variance_rad2(srad, times_ns, starts, ends, window_sec=1.0)
+            thr32 = np.float32(variance_threshold) if variance_threshold is not None else np.float32(0.01)
+            status = np.where(np.isfinite(var32), 1 + (var32 > thr32), 0).astype(np.uint8)
+            return status, var32.astype(np.float64), span
+
+    return None
+
+
+def compute_flight_motivation_metrics(
+    df: pd.DataFrame,
+    starts: np.ndarray | None = None,
+    ends: np.ndarray | None = None,
+    *,
+    variance_threshold: float | None = None,
+    gap_fill_ms: float = 0.0,
+    min_bout_ms: float = 0.0,
+    metadata: list[dict] | dict | None = None,
+) -> dict[str, np.ndarray] | None:
+    """Compute morphologically cleaned flight status, trial bout/stop counts, and run totals.
+
+    Returns ``None`` when ``df`` has no flight telemetry (e.g. walking rigs).
+    """
+
+    if df is None or len(df) == 0:
+        return None
+    if starts is None or ends is None:
+        _, starts, ends = _segment_codes_and_bounds(df)
+    n_segs = len(starts)
+    if n_segs == 0:
+        return None
+
+    t_sec = _time_seconds(df)
+    times_ns = np.round(t_sec * 1e9).astype(np.int64)
+    extracted = _extract_raw_flight_arrays(
+        df, starts, ends, times_ns,
+        variance_threshold=variance_threshold,
+        metadata=metadata,
     )
+    if extracted is None:
+        return None
+    raw_status, variance, span_weights = extracted
+
+    row_dt = _midpoint_row_dt_seconds(t_sec, starts, ends)
+    use_morph = float(gap_fill_ms or 0.0) > 0.0 or float(min_bout_ms or 0.0) > 0.0
+    if use_morph:
+        status = clean_flight_status_morphology(
+            raw_status, t_sec, starts, ends,
+            gap_fill_ms=gap_fill_ms,
+            min_bout_ms=min_bout_ms,
+            row_dt=row_dt,
+        )
+    else:
+        status = raw_status.copy()
+
+    lens = ends - starts
+    duration = np.where(lens >= 2, np.maximum(0.0, t_sec[ends - 1] - t_sec[starts]), 0.0)
+    if not use_morph and variance_threshold is None and "_flight_fraction" in df.columns:
+        fractions = pd.to_numeric(
+            df["_flight_fraction"].iloc[starts], errors="coerce"
+        ).to_numpy(dtype=np.float64)
+    else:
+        sample_sec = row_dt if use_morph else span_weights
+        observed = np.add.reduceat(sample_sec * (status != 0), starts)
+        flying = np.add.reduceat(sample_sec * (status == 2), starts)
+        fractions = np.divide(
+            flying,
+            np.maximum(1e-9, duration),
+            out=np.full(n_segs, np.nan, dtype=np.float64),
+            where=(observed > 0) & (duration > 0),
+        )
+        fin_f = np.isfinite(fractions)
+        if fin_f.any():
+            fractions[fin_f] = np.clip(fractions[fin_f], 0.0, 1.0)
+
+    seg_codes = np.repeat(np.arange(n_segs, dtype=np.int64), lens)
+    is_seg_start = np.zeros(len(df), dtype=bool)
+    non_empty = lens > 0
+    if non_empty.any():
+        is_seg_start[starts[non_empty]] = True
+
+    _, _, r_vals, r_segs = _rle_segments(status, is_seg_start, seg_codes)
+    trial_bouts = np.bincount(r_segs[r_vals == 2], minlength=n_segs).astype(np.int32)
+    trial_non_flying_bouts = np.bincount(r_segs[r_vals == 1], minlength=n_segs).astype(np.int32)
+
+    if len(r_vals) >= 2:
+        stop_trans = (r_segs[1:] == r_segs[:-1]) & (r_vals[:-1] == 2) & (r_vals[1:] == 1)
+        trial_stops = np.bincount(r_segs[:-1][stop_trans], minlength=n_segs).astype(np.int32)
+    else:
+        trial_stops = np.zeros(n_segs, dtype=np.int32)
+
+    fly_s = (
+        df["FlyID"].iloc[starts].astype("string").fillna("unknown")
+        if "FlyID" in df.columns
+        else pd.Series(["unknown"] * n_segs, dtype="string")
+    )
+    vr_s = (
+        df["VR"].iloc[starts].astype("string").fillna("unknown")
+        if "VR" in df.columns
+        else pd.Series(["unknown"] * n_segs, dtype="string")
+    )
+    animal_keys = (fly_s + "@" + vr_s).to_numpy()
+    animal_codes, animal_uniques = pd.factorize(animal_keys, sort=False)
+    n_animals = len(animal_uniques)
+
+    stopped_trial_flag = ((trial_stops > 0) | (trial_bouts == 0)).astype(np.int64)
+    per_animal_stops = np.bincount(animal_codes, weights=trial_stops, minlength=n_animals).astype(np.int32)
+    per_animal_bouts = np.bincount(animal_codes, weights=trial_bouts, minlength=n_animals).astype(np.int32)
+    per_animal_stopped = np.bincount(animal_codes, weights=stopped_trial_flag, minlength=n_animals).astype(np.int32)
+
+    return {
+        "status": status,
+        "raw_status": raw_status,
+        "variance": variance if variance is not None else np.full(len(df), np.nan, dtype=np.float64),
+        "flight_fraction": fractions,
+        "trial_bouts": trial_bouts,
+        "trial_stops": trial_stops,
+        "trial_non_flying_bouts": trial_non_flying_bouts,
+        "run_stops": per_animal_stops[animal_codes],
+        "run_total_bouts": per_animal_bouts[animal_codes],
+        "run_stopped_trials": per_animal_stopped[animal_codes],
+    }
+
+
+def compute_segment_flight_fraction(
+    df: pd.DataFrame,
+    starts: np.ndarray | None = None,
+    ends: np.ndarray | None = None,
+    *,
+    variance_threshold: float | None = None,
+    gap_fill_ms: float = 0.0,
+    min_bout_ms: float = 0.0,
+    metadata: list[dict] | dict | None = None,
+) -> np.ndarray | None:
+    """Compute per-segment flying fraction (0..1) from explicit or Rekkefly WBA telemetry.
+
+    Returns ``None`` when neither explicit MATREX flight columns nor Rekkefly
+    ``SensRotYRad`` flight telemetry exist on ``df``.
+    """
+
+    metrics = compute_flight_motivation_metrics(
+        df,
+        starts,
+        ends,
+        variance_threshold=variance_threshold,
+        gap_fill_ms=gap_fill_ms,
+        min_bout_ms=min_bout_ms,
+        metadata=metadata,
+    )
+    return None if metrics is None else metrics["flight_fraction"]
 
 
 def _dilate_keep(seg_codes: np.ndarray, starts: np.ndarray, ends: np.ndarray,

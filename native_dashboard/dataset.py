@@ -17,10 +17,12 @@ import pandas as pd
 
 from trajectory_dashboard import io as td_io
 from trajectory_dashboard.filters import (
+    _rolling_time_variance_rad2,
     compute_pre_retention_kinematics,
     compute_segment_stats,
     compute_tortuosity,
     is_differential_steering_rad,
+    is_rekkefly_flight_rig,
     smoothed_velocity,
     velocity_all,
 )
@@ -165,55 +167,11 @@ def _stats_by_segment(
     return values
 
 
-def _rolling_time_variance_rad2(
-    values: np.ndarray,
-    times_ns: np.ndarray,
-    starts: np.ndarray,
-    ends: np.ndarray,
-    *,
-    window_sec: float = 1.0,
-) -> np.ndarray:
-    """Compute segment-bounded rolling variance in ``rad²`` over ``window_sec``."""
-
-    n = len(values)
-    if n == 0:
-        return np.zeros(0, dtype=np.float32)
-    t_sec = times_ns.astype(np.float64) / 1e9
-    lens = ends - starts
-    seg_codes = np.repeat(np.arange(len(starts), dtype=np.int64), lens)
-    seg_start_row = np.repeat(starts, lens)
-    t_rel = t_sec - t_sec[seg_start_row]
-    max_span = max(1000.0, float(np.nanmax(t_rel)) * 4.0 + window_sec * 4.0)
-    composite = seg_codes.astype(np.float64) * max_span + t_rel
-    anchor = np.maximum(
-        seg_start_row,
-        np.searchsorted(composite, composite - window_sec, side="left"),
-    )
-    idx = np.arange(n, dtype=np.int64)
-    hi = idx + 1
-
-    valid = np.isfinite(values)
-    v = np.where(valid, values.astype(np.float64), 0.0)
-    cs1 = np.concatenate(([0.0], np.cumsum(v)))
-    cs2 = np.concatenate(([0.0], np.cumsum(v * v)))
-    ccnt = np.concatenate(([0], np.cumsum(valid.astype(np.int64))))
-
-    cnt = ccnt[hi] - ccnt[anchor]
-    s1 = cs1[hi] - cs1[anchor]
-    s2 = cs2[hi] - cs2[anchor]
-    out = np.full(n, np.nan, dtype=np.float32)
-    ok = cnt >= 3
-    if ok.any():
-        mean = s1[ok] / cnt[ok]
-        var = np.maximum(0.0, s2[ok] / cnt[ok] - mean * mean)
-        out[ok] = var.astype(np.float32)
-    return out
-
-
 def _prepare_flight(
     frame: pd.DataFrame,
     stats: pd.DataFrame,
     keep: np.ndarray | None,
+    metadata: dict | list[dict] | None = None,
 ) -> None:
     """Pack explicit MATREX flight telemetry or auto-derived Rekkefly ``SensRotYRad`` variance."""
 
@@ -222,7 +180,7 @@ def _prepare_flight(
     has_rekkefly_rad = False
     if not has_explicit and "SensRotYRad" in frame:
         srad = pd.to_numeric(frame["SensRotYRad"], errors="coerce").to_numpy(dtype=np.float64)
-        if is_differential_steering_rad(frame, srad):
+        if is_rekkefly_flight_rig(frame, srad, metadata=metadata):
             has_rekkefly_rad = True
 
     if not has_explicit and not has_rekkefly_rad:
@@ -370,6 +328,22 @@ def _load_reference_dataset(pattern: str):
     )
     source_keys = preflight.source_keys
 
+    metadata = []
+    meta_by_folder: dict[str, dict] = {}
+    seen = set()
+    for path in files:
+        folder = os.path.dirname(path)
+        if folder not in seen:
+            seen.add(folder)
+            folder_meta = td_io.load_folder_metadata(folder)
+            metadata.append(folder_meta)
+            meta_by_folder[folder] = folder_meta
+    if seen:
+        streaming_configs = discover_streaming_assets_configs(seen, td_io.loads_tolerant)
+        if streaming_configs:
+            for m in metadata:
+                m["streaming_configs"] = streaming_configs
+
     def load_one(item):
         index, path = item
         frame = td_io.load_csv_fast(path, include_numeric=False)
@@ -435,10 +409,15 @@ def _load_reference_dataset(pattern: str):
         keep = None
         if quota and len(frame) > quota:
             keep = _segment_endpoint_keep(raw_seg, quota)
-        _prepare_flight(frame, stats, keep)
+        _prepare_flight(
+            frame, stats, keep, metadata=meta_by_folder.get(os.path.dirname(path))
+        )
         # Drop sensor-angle helper columns once flight & steering stats are finalized
         frame.drop(
-            columns=["SensRotY", "SensRotYRad", "_has_fly_metadata", "_vr_unconfigured"],
+            columns=[
+                "SensPosZ", "SensRotY", "SensRotXRad", "SensRotYRad", "SensRotZRad",
+                "_has_fly_metadata", "_vr_unconfigured",
+            ],
             errors="ignore",
             inplace=True,
         )
@@ -483,19 +462,6 @@ def _load_reference_dataset(pattern: str):
     if len(stats) and segment_id_map:
         current = stats["seg_id"].astype(str)
         stats["seg_id"] = current.map(segment_id_map).fillna(current)
-
-    metadata = []
-    seen = set()
-    for path in files:
-        folder = os.path.dirname(path)
-        if folder not in seen:
-            seen.add(folder)
-            metadata.append(td_io.load_folder_metadata(folder))
-    if seen:
-        streaming_configs = discover_streaming_assets_configs(seen, td_io.loads_tolerant)
-        if streaming_configs:
-            for m in metadata:
-                m["streaming_configs"] = streaming_configs
 
     for column in (
         "ConfigFile", "SceneName", "VR", "FlyID", "Sex",
@@ -728,6 +694,7 @@ def _build_native_dataset(
     arrays["segmentMirrorSign"] = segment_mirror_sign
 
     flight: dict[str, Any] = {}
+    flight_stats: dict[str, Any] = {}
     if "_flight_status" in frame:
         status = frame["_flight_status"].fillna(0).to_numpy(dtype=np.uint8)
         variance = (
@@ -746,6 +713,12 @@ def _build_native_dataset(
                         frame["_flight_variance_seconds"].fillna(0).to_numpy(dtype=np.float32)
                     ),
                 )
+                fin_var = variance[np.isfinite(variance)]
+                flight_stats = {
+                    "varianceMedian": float(np.percentile(fin_var, 50)) if fin_var.size else 0.0,
+                    "varianceP90": float(np.percentile(fin_var, 90)) if fin_var.size else 0.0,
+                    "defaultThreshold": 0.01,
+                }
             flight = {
                 "recorded": bool(status.any() or np.isfinite(fractions).any()),
                 "variance": bool(has_variance),
@@ -817,6 +790,7 @@ def _build_native_dataset(
         },
         "pattern": pattern,
         "flight": flight,
+        "flightStats": flight_stats,
         "telemetry": telemetry_info,
         "suggestedUnits": _suggest_spatial_units(
             x, z, metadata, rois=rois, rois_by_folder_config=rois_by_folder_config

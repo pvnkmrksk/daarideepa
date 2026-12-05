@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
+import os
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
@@ -82,6 +84,33 @@ def _parse_segment_ref(raw: Any) -> int | str | None:
         return text
 
 
+def _parse_nonneg_int(raw: Any) -> int | None:
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val < 0:
+        return None
+    return int(val)
+
+
+def _parse_morph_ms(state: Mapping[str, Any], key: str, default_when_present: float) -> float:
+    if key not in state:
+        return 0.0
+    raw = state.get(key)
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return float(default_when_present)
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return float(default_when_present)
+    if not math.isfinite(val):
+        return float(default_when_present)
+    return max(0.0, val)
+
+
 def recipe_from_url(url: str) -> ViewRecipe:
     """Parse the analysis state persisted in a native-dashboard URL."""
 
@@ -112,6 +141,17 @@ def recipe_from_url(url: str) -> ViewRecipe:
         state["soloSegment"] = solo_ref
     if excl_list:
         state["excludedSegments"] = excl_list
+    for url_key, state_key in (
+        ("flightGapFillMs", "flightGapFillMs"),
+        ("flightMinBoutMs", "flightMinBoutMs"),
+        ("maxTrialFlightStops", "maxTrialFlightStops"),
+        ("maxRunFlightStops", "maxRunFlightStops"),
+        ("maxBoutStops", "maxBoutStops"),
+        ("maxRunStoppedTrials", "maxRunStoppedTrials"),
+        ("flightSampleMode", "flightSampleMode"),
+    ):
+        if state_key not in state and url_key in query and query[url_key]:
+            state[state_key] = query[url_key][0]
     live_filters = _json_param(query, "liveFilters", None)
     filters_by_label = (
         {str(k): [str(x) for x in v] for k, v in live_filters.items() if isinstance(v, list)}
@@ -241,13 +281,28 @@ def filter_spec_from_recipe(
 
     f_var_raw = state.get("flightVarianceThreshold")
     flight_var_threshold: float | None = None
-    if f_var_raw is not None and f_var_raw != "":
+    if f_var_raw is not None and f_var_raw != "" and not isinstance(f_var_raw, bool):
         try:
             val = float(f_var_raw)
-            if val >= 0:
+            if math.isfinite(val) and val >= 0:
                 flight_var_threshold = val
         except (TypeError, ValueError):
             pass
+
+    flight_gap_fill_ms = _parse_morph_ms(state, "flightGapFillMs", 250.0)
+    flight_min_bout_ms = _parse_morph_ms(state, "flightMinBoutMs", 300.0)
+    max_trial_flight_stops = _parse_nonneg_int(state.get("maxTrialFlightStops"))
+    max_run_flight_stops = _parse_nonneg_int(state.get("maxRunFlightStops"))
+    max_bout_stops = _parse_nonneg_int(state.get("maxBoutStops"))
+    max_run_stopped_trials = _parse_nonneg_int(state.get("maxRunStoppedTrials"))
+
+    raw_sample_mode = str(state.get("flightSampleMode") or "").strip().lower()
+    if raw_sample_mode in ("dim", "mask", "full"):
+        flight_sample_mode = raw_sample_mode
+    elif state.get("dimNonFlying") is False:
+        flight_sample_mode = "full"
+    else:
+        flight_sample_mode = "dim"
 
     solo_ref = _parse_segment_ref(state.get("soloSegmentId"))
     if solo_ref is None:
@@ -297,6 +352,13 @@ def filter_spec_from_recipe(
         flight_only=flight_only,
         min_flight_fraction=min_flight_fraction,
         flight_variance_threshold=flight_var_threshold,
+        flight_gap_fill_ms=flight_gap_fill_ms,
+        flight_min_bout_ms=flight_min_bout_ms,
+        max_trial_flight_stops=max_trial_flight_stops,
+        max_run_flight_stops=max_run_flight_stops,
+        max_bout_stops=max_bout_stops,
+        max_run_stopped_trials=max_run_stopped_trials,
+        flight_sample_mode=flight_sample_mode,
         solo_segment=solo_ref,
         excluded_segments=tuple(excl_refs) if excl_refs else None,
     )
@@ -308,7 +370,12 @@ def load_view_recipe(value: str | Path | Mapping[str, Any]) -> RecipeResult:
     recipe = parse_view_recipe(value)
     if not recipe.source:
         raise ValueError("The view recipe does not contain a data source")
-    dataset = load_dataset(recipe.source)
+    row_budget = max(0, int(os.environ.get("TRAJ_LOAD_ROW_BUDGET", "2000000")))
+    dataset = load_dataset(
+        recipe.source,
+        row_budget=row_budget if row_budget > 0 else None,
+        include_numeric=False,
+    )
     if dataset.frame is None:
         raise ValueError(f"No trajectory rows matched {recipe.source!r}")
     spec = filter_spec_from_recipe(recipe, dataset)
