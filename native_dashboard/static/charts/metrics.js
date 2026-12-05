@@ -5,8 +5,9 @@ import {
   EChartRenderer, FONT_SANS, MARKER_OPACITY, MARKER_RIM, MARKER_RIM_WIDTH, MUTED,
   TEAL, TITLE_INK, adaptiveMarkerSize, animalColor, axisBase, boxStats,
   compactPanelLabels, densityProfile, deterministicJitter, distributionRange,
-  finalizeLegend, isPublicationMode, rangeNote, selectedMap, subplotSubtitleStyle,
-  subplotTagGraphic, subplotTitleStyle, tooltipBase, verticalSliderZoom, visibilityKey,
+  estimateLegendRows, finalizeLegend, isPublicationMode, rangeNote, selectedMap,
+  subplotSubtitleStyle, subplotTagGraphic, subplotTitleStyle, tooltipBase,
+  verticalSliderZoom, visibilityKey,
 } from "./base.js";
 
 function metricScaleFor(key) {
@@ -83,8 +84,22 @@ export class EChartsMetricsRenderer extends EChartRenderer {
     const pub = isPublicationMode(this);
     const exportMode = Boolean(this.exportMode);
     const compact = width < 540;
-    const topBand = compact ? 34 : 44;
-    const legendReserve = compact ? 28 : 0;
+    const rightLegendClear = pub ? 16 : 148;
+    const legendAvailW = compact ? Math.max(120, width - 24) : Math.max(120, width - 16 - rightLegendClear);
+    const pubLegendRows = pub
+      ? ((data.animalNames?.length || 0) > 18
+        ? 0
+        : estimateLegendRows(data.animalNames, legendAvailW, {
+          itemWidth: compact ? 10 : 11,
+          itemGap: compact ? 10 : 12,
+          fontSize: exportMode ? 11.5 : 11,
+        }))
+      : 1;
+    const extraLegendH = pub && pubLegendRows > 1 ? (pubLegendRows - 1) * 19 : 0;
+    const topBand = (pub && pubLegendRows === 0)
+      ? 14
+      : ((compact ? 34 : 44) + (compact ? 0 : extraLegendH));
+    const legendReserve = compact ? ((pub && pubLegendRows === 0) ? 4 : (28 + extraLegendH)) : 0;
     const cellW = width / 2;
     const cellH = (height - topBand - legendReserve) / 2;
     const rotateLabels = data.panelCount > 3;
@@ -307,11 +322,10 @@ export class EChartsMetricsRenderer extends EChartRenderer {
       });
     });
 
-    const rightLegendClear = pub ? 16 : 148;
     const rawLegend = compact
       ? {
         type: "scroll", orient: "horizontal", left: 12, right: 12,
-        width: Math.max(120, width - 24),
+        width: legendAvailW,
         bottom: 4, height: 22,
         pageButtonPosition: "end", pageIconSize: 10, pageTextStyle: {fontSize: 10, color: MUTED},
         selected: selectedMap(data, this.animalVisibility),
@@ -321,7 +335,7 @@ export class EChartsMetricsRenderer extends EChartRenderer {
       }
       : {
         type: "scroll", orient: "horizontal", left: 16, right: rightLegendClear,
-        width: Math.max(120, width - 16 - rightLegendClear),
+        width: legendAvailW,
         top: 8, height: 26,
         pageButtonPosition: "end", pageIconSize: 10, pageTextStyle: {fontSize: 10, color: MUTED},
         selected: selectedMap(data, this.animalVisibility),

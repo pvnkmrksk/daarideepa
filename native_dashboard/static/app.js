@@ -1036,24 +1036,44 @@ const scopeProducts = {
 let computeTimer = null;
 let scheduledScope = null;
 let scheduledExtra = {};
+let deferredAnalysisTimer = null;
+let deferredStatisticsTimer = null;
+let currentDataEpoch = 0;
+let inFlightQuiet = false;
+
+function hasActivePrimaryWork() {
+  return Boolean(
+    (computeTimer != null && scheduledScope && !scheduledExtra?.quiet)
+    || (pendingCompute && !pendingCompute.quiet)
+    || (workerBusy && !inFlightQuiet)
+  );
+}
 
 function scheduleCompute(scope = "full", delay = 0, extra = {}) {
   if (!workerReady || !datasetHeader) return;
+  if (extra.quiet && hasActivePrimaryWork()) {
+    if (scope === "background") armDeferredAnalysis(120);
+    else if (scope === "statistics") armDeferredStatistics(120);
+    return;
+  }
   if (scope !== "report") cancelPendingReport();
   clearTimeout(computeTimer);
   scheduledScope = scope;
   scheduledExtra = {...extra};
   computeTimer = setTimeout(() => {
+    computeTimer = null;
     const chosenScope = scheduledScope || "full";
     const chosenExtra = scheduledExtra;
     scheduledScope = null;
     scheduledExtra = {};
+    if (chosenExtra.quiet && ((pendingCompute && !pendingCompute.quiet) || (workerBusy && !inFlightQuiet))) {
+      if (chosenScope === "background") armDeferredAnalysis(120);
+      else if (chosenScope === "statistics") armDeferredStatistics(120);
+      return;
+    }
     queueCompute(chosenScope, chosenExtra);
   }, delay);
 }
-
-let deferredAnalysisTimer = null;
-let deferredStatisticsTimer = null;
 
 function scopeForCurrentView() {
   return {
@@ -1074,8 +1094,13 @@ function scopeForCurrentView() {
 
 function invalidateDerivedProducts() {
   cancelPendingReport();
+  currentDataEpoch += 1;
   latestRequest += 1;
   pendingCompute = null;
+  clearTimeout(deferredAnalysisTimer);
+  clearTimeout(deferredStatisticsTimer);
+  deferredAnalysisTimer = null;
+  deferredStatisticsTimer = null;
   for (const key of [
     "trajectory", "heatmap", "direction", "polar", "heading",
     "metrics", "roi", "statistics", "transition", "windows",
@@ -1093,12 +1118,16 @@ function invalidateDerivedProducts() {
 function invalidateCurtainProducts() {
   cancelPendingReport();
   clearTimeout(computeTimer);
+  computeTimer = null;
   scheduledScope = null;
   scheduledExtra = {};
   pendingCompute = null;
+  currentDataEpoch += 1;
   latestRequest += 1;
   clearTimeout(deferredAnalysisTimer);
   clearTimeout(deferredStatisticsTimer);
+  deferredAnalysisTimer = null;
+  deferredStatisticsTimer = null;
   for (const key of [
     "heatmap", "direction", "polar", "heading", "metrics",
     "roi", "statistics", "transition", "windows",
@@ -1113,11 +1142,8 @@ function invalidateCurtainProducts() {
   byId("windows-content").innerHTML = '<div class="analysis-empty">Open Windows to calculate summaries for the current curtain and filter intersection.</div>';
 }
 
-// Bug #15 fix: Cut background / statistics idle delay from 16–75s down to 160–400ms
-function armDeferredAnalysis() {
-  clearTimeout(deferredAnalysisTimer);
-  clearTimeout(deferredStatisticsTimer);
-  const panels = Math.max(
+function deferredPanelEstimate() {
+  return Math.max(
     1,
     Number(lastSummary?.panels)
       || (byId("group-by")?.value === "config" && byId("mirror-pool")?.checked
@@ -1125,21 +1151,59 @@ function armDeferredAnalysis() {
         : datasetHeader?.categories?.[byId("group-by")?.value]?.length)
       || 1,
   );
-  const analysisDelay = panels > 8 ? 280 : 160;
-  const statisticsDelay = panels > 8 ? 400 : 220;
-  deferredAnalysisTimer = setTimeout(() => {
-    scheduleCompute("background", 0, {quiet: true});
-  }, analysisDelay);
+}
+
+function armDeferredStatistics(delayOverride = null) {
+  clearTimeout(deferredStatisticsTimer);
+  deferredStatisticsTimer = null;
+  const panels = deferredPanelEstimate();
+  const statisticsDelay = delayOverride ?? (panels > 8 ? 240 : 120);
+  const epochAtArm = currentDataEpoch;
   deferredStatisticsTimer = setTimeout(() => {
-    scheduleCompute("statistics", 0, {quiet: true});
+    deferredStatisticsTimer = null;
+    if (!workerReady || !datasetHeader || epochAtArm !== currentDataEpoch) return;
+    if (reportRequestId != null || reportCapturing) return;
+    if (hasActivePrimaryWork() || workerBusy || pendingCompute) {
+      armDeferredStatistics(120);
+      return;
+    }
+    if (!products.statistics) {
+      scheduleCompute("statistics", 0, {quiet: true});
+    }
   }, statisticsDelay);
+}
+
+// Bug #15 fix: Cut background / statistics idle delay from 16–75s down to 140–260ms,
+// sequenced strictly after primary visible-view completion so deferred passes never preempt live views.
+function armDeferredAnalysis(delayOverride = null) {
+  clearTimeout(deferredAnalysisTimer);
+  clearTimeout(deferredStatisticsTimer);
+  deferredAnalysisTimer = null;
+  deferredStatisticsTimer = null;
+  const panels = deferredPanelEstimate();
+  const analysisDelay = delayOverride ?? (panels > 8 ? 260 : 140);
+  const epochAtArm = currentDataEpoch;
+  deferredAnalysisTimer = setTimeout(() => {
+    deferredAnalysisTimer = null;
+    if (!workerReady || !datasetHeader || epochAtArm !== currentDataEpoch) return;
+    if (reportRequestId != null || reportCapturing) return;
+    if (hasActivePrimaryWork() || workerBusy || pendingCompute) {
+      armDeferredAnalysis(120);
+      return;
+    }
+    const bgNeeded = ["polar", "heading", "metrics", "roi", "windows"].some(k => !products[k]);
+    if (bgNeeded) {
+      scheduleCompute("background", 0, {quiet: true, chainStatistics: true});
+    } else if (!products.statistics) {
+      armDeferredStatistics(60);
+    }
+  }, analysisDelay);
 }
 
 function scheduleDataUpdate(delay = 0) {
   if (!workerReady || !datasetHeader) return;
   invalidateDerivedProducts();
-  scheduleCompute(scopeForCurrentView(), delay);
-  armDeferredAnalysis();
+  scheduleCompute(scopeForCurrentView(), delay, {armDeferredOnComplete: true});
   refreshActiveFilterPills();
 }
 
@@ -1150,7 +1214,13 @@ function queueCompute(scope, extra = {}) {
   if (requestScopes.size > 64) {
     requestScopes.delete(requestScopes.keys().next().value);
   }
-  requestScopes.set(requestId, scope);
+  requestScopes.set(requestId, {
+    scope,
+    quiet: Boolean(extra.quiet),
+    dataEpoch: currentDataEpoch,
+    armDeferredOnComplete: Boolean(extra.armDeferredOnComplete),
+    chainStatistics: Boolean(extra.chainStatistics),
+  });
   pendingCompute = {type: "compute", requestId, state: collectState(), scope, ...extra};
   if (!extra.liveRefresh) persistState();
   if (!extra.quiet && !extra.liveRefresh) {
@@ -1198,6 +1268,7 @@ function flushCompute() {
   const message = pendingCompute;
   pendingCompute = null;
   workerBusy = true;
+  inFlightQuiet = Boolean(message.quiet);
   worker.postMessage(message);
 }
 
@@ -1579,10 +1650,23 @@ function handleWorkerMessage(event) {
   }
   if (message.type === "result") {
     workerBusy = false;
-    const completedScope = requestScopes.get(message.requestId) || null;
+    inFlightQuiet = false;
+    const reqMeta = requestScopes.get(message.requestId) || null;
+    const completedScope = typeof reqMeta === "string" ? reqMeta : (reqMeta?.scope || null);
     requestScopes.delete(message.requestId);
-    if (message.requestId === latestRequest) {
-      displayedRequest = message.requestId;
+    const latestMeta = requestScopes.get(latestRequest) || null;
+    const sameEpochNonObsolete = Boolean(
+      reqMeta
+      && typeof reqMeta === "object"
+      && reqMeta.dataEpoch === currentDataEpoch
+      && !reqMeta.quiet
+      && latestMeta
+      && typeof latestMeta === "object"
+      && latestMeta.dataEpoch === currentDataEpoch
+      && latestMeta.quiet
+    );
+    if (message.requestId === latestRequest || sameEpochNonObsolete) {
+      displayedRequest = Math.max(displayedRequest, message.requestId);
       renderProducts(message.products, message.summary, message.quiet, completedScope);
       const clearStaleWorking = message.quiet && statusDock?.classList.contains("working") && !pendingCompute;
       if ((!message.quiet || clearStaleWorking) && !liveMode) {
@@ -1591,6 +1675,10 @@ function handleWorkerMessage(event) {
           "Ready for exploration",
           `${formatCount(message.summary.visibleRows)} points · ${formatCount(message.summary.visibleSegments)} segments · worker filter ${message.summary.filterMs.toFixed(0)} ms`,
         );
+      }
+      if (reqMeta && typeof reqMeta === "object" && reqMeta.dataEpoch === currentDataEpoch) {
+        if (reqMeta.armDeferredOnComplete) armDeferredAnalysis(80);
+        else if (reqMeta.chainStatistics && !products.statistics) armDeferredStatistics(60);
       }
       if (message.requestId === reportRequestId) {
         reportRequestId = null;
@@ -1699,12 +1787,17 @@ async function loadDatasetFromRequest({requestFactory, sourceValue = "", restore
     // Commit atomic swap now that the new payload is 100% verified
     playback.stopPlayback(true);
     clearTimeout(computeTimer);
+    computeTimer = null;
     clearTimeout(deferredAnalysisTimer);
     clearTimeout(deferredStatisticsTimer);
+    deferredAnalysisTimer = null;
+    deferredStatisticsTimer = null;
     if (worker) worker.terminate();
     worker = null;
     workerReady = false;
     workerBusy = false;
+    inFlightQuiet = false;
+    currentDataEpoch += 1;
     latestRequest += 1;
     pendingCompute = null;
 
@@ -3603,11 +3696,18 @@ for (const control of document.querySelectorAll("[data-scope]")) {
     }
     const hadPendingWork = workerBusy || Boolean(pendingCompute) || Boolean(scheduledScope);
     cancelPendingReport();
+    currentDataEpoch += 1;
     latestRequest += 1;
     pendingCompute = null;
     clearTimeout(computeTimer);
+    computeTimer = null;
     scheduledScope = null;
     scheduledExtra = {};
+    if (control.id === "coordinate-space") {
+      sharedView = null;
+      recipeViewportPending = false;
+      if (liveMode) liveViewFixed = false;
+    }
     if (control.id === "roi-null-probability") {
       control.value = Math.max(0, Math.min(1, optionalNumber("roi-null-probability") ?? 0.5));
     }

@@ -56,7 +56,9 @@ function readNum(numberValue, id, fallback) {
  */
 export function talkGrid(product, numberValue, effectiveDevicePixelRatio, spatialCanvas = false) {
   const panelCount = Math.max(1, Number(product?.panelCount) || 1);
-  const columns = panelCount <= 3 ? panelCount : 2;
+  const columns = panelCount <= 3
+    ? panelCount
+    : (panelCount === 4 ? 2 : (panelCount <= 9 ? 3 : 4));
   const rows = Math.max(1, Math.ceil(panelCount / columns));
   const panelW = Math.max(640, readNum(numberValue, "fig-panel-width", DEFAULT_SPATIAL_PANEL_WIDTH));
   const panelH = Math.max(360, readNum(numberValue, "fig-panel-height", DEFAULT_SPATIAL_PANEL_HEIGHT));
@@ -80,9 +82,12 @@ export function talkGrid(product, numberValue, effectiveDevicePixelRatio, spatia
     } else if (panelCount === 4) {
       pixelWidth = 2200;
       pixelHeight = 2120;
+    } else if (columns === 3) {
+      pixelWidth = 3000;
+      pixelHeight = rows * 980;
     } else {
-      pixelWidth = 2200;
-      pixelHeight = rows * 1060;
+      pixelWidth = 3600;
+      pixelHeight = Math.min(4600, rows * 900);
     }
   } else {
     pixelWidth = columns * panelW;
@@ -130,10 +135,12 @@ export function chartExportLayout(numberValue, height = 700, product = null, vis
     pixelHeight = 720;
   } else if (product) {
     panelCount = Math.max(1, Number(product.panelCount) || 1);
-    columns = panelCount <= 3 ? panelCount : 2;
+    columns = panelCount <= 3
+      ? panelCount
+      : (panelCount === 4 ? 2 : (panelCount <= 9 ? 3 : 4));
     const rows = Math.max(1, Math.ceil(panelCount / columns));
-    pixelWidth = panelCount === 3 ? 2850 : 2200;
-    pixelHeight = rows === 1 ? 1240 : rows * 1020;
+    pixelWidth = columns === 3 ? 2850 : (columns === 4 ? 3400 : 2200);
+    pixelHeight = rows === 1 ? 1240 : Math.min(4600, rows * 980);
   } else {
     pixelWidth = 2200;
     pixelHeight = Math.max(720, Math.round((Number(height) || 620) * 2));
@@ -471,6 +478,7 @@ function fallbackChartSvg(renderer, numberValue, effectiveDevicePixelRatio, heig
   const previousColumns = renderer.data.columns;
   const previousExportMode = renderer.exportMode;
   const previousCleanMode = renderer.cleanMode;
+  const previousSuppressTags = renderer.suppressSubplotTags;
   if (product && layout.columns) renderer.data.columns = layout.columns;
   renderer.exportMode = true;
   renderer.cleanMode = true;

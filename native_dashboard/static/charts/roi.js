@@ -5,9 +5,9 @@ import {
   AXIS_LINE, EChartRenderer, FONT_SANS, MARKER_OPACITY, MARKER_RIM, MARKER_RIM_WIDTH,
   MUTED, TEAL, TITLE_INK, adaptiveMarkerSize, animalColor, axisBase, boxStats,
   compactPanelLabels, densityProfile, deterministicJitter, distributionRange,
-  finalizeLegend, isPublicationMode, rangeNote, selectedMap, subplotSubtitleStyle,
-  subplotTagGraphic, subplotTitleStyle, tooltipBase, truncateLabel, verticalSliderZoom,
-  visibilityKey,
+  estimateLegendRows, finalizeLegend, isPublicationMode, rangeNote, selectedMap,
+  subplotSubtitleStyle, subplotTagGraphic, subplotTitleStyle, tooltipBase,
+  truncateLabel, verticalSliderZoom, visibilityKey,
 } from "./base.js";
 
 function normalizeRoiPayload(data) {
@@ -235,15 +235,29 @@ export class EChartsRoiRenderer extends EChartRenderer {
     const pub = isPublicationMode(this);
     const exportMode = Boolean(this.exportMode);
     const compact = width < 540;
-    const topBand = compact ? 34 : 44;
-    const legendReserve = compact ? 28 : 0;
+    const rightLegendClear = pub ? 16 : 148;
+    const legendAvailW = compact ? Math.max(120, width - 24) : Math.max(120, width - 16 - rightLegendClear);
+    const pubLegendRows = pub
+      ? ((norm.animalNames.length || 0) > 18
+        ? 0
+        : estimateLegendRows(norm.animalNames, legendAvailW, {
+          itemWidth: compact ? 12 : 14,
+          itemGap: compact ? 10 : 12,
+          fontSize: exportMode ? 11.5 : 11,
+        }))
+      : 1;
+    const extraLegendH = pub && pubLegendRows > 1 ? (pubLegendRows - 1) * 19 : 0;
+    const topBand = (pub && pubLegendRows === 0)
+      ? 14
+      : ((compact ? 34 : 44) + (compact ? 0 : extraLegendH));
+    const legendReserve = compact ? ((pub && pubLegendRows === 0) ? 4 : (28 + extraLegendH)) : 0;
     const cellW = width / 2;
     const cellH = (height - topBand - legendReserve) / 2;
     const rotateLabels = multiPanel && catCount > 4;
     const labelAngle = rotateLabels ? 22 : 0;
-    const bottomClearance = rotateLabels ? (exportMode ? 66 : 62) : (exportMode ? 46 : 42);
+    const bottomClearance = rotateLabels ? (exportMode ? 70 : 66) : (exportMode ? 56 : 52);
     const topClearance = 46;
-    const rightGutter = pub ? 88 : 102;
+    const rightGutter = pub ? 108 : 114;
     const gridWidth = Math.max(100, cellW - rightGutter);
     const perCatPx = gridWidth / Math.max(2, catCount);
     const maxPanelChars = rotateLabels
@@ -312,6 +326,14 @@ export class EChartsRoiRenderer extends EChartRenderer {
           interval: 0,
           hideOverlap: catCount > 8,
           margin: 8,
+          lineHeight: exportMode ? 15.5 : 14.5,
+          formatter: (value, catIdx) => {
+            const count = groupStats[index]?.[catIdx]?.n;
+            if (!rotateLabels && Number.isFinite(count) && count > 0) {
+              return `${value}\nn=${count}`;
+            }
+            return value;
+          },
         },
       });
       const suppressBoundaryMax = Boolean(ranges[index].clipped || zoomState[index]);
@@ -557,9 +579,11 @@ export class EChartsRoiRenderer extends EChartRenderer {
             params.coordSys.y + 8,
             Math.min(pt[1], params.coordSys.y + params.coordSys.height - 9),
           );
-          const labelText = catCount <= 4
-            ? `${formatRoiMed(st.median)} (n=${st.n})`
-            : formatRoiMed(st.median);
+          const labelText = formatRoiMed(st.median);
+          const rawX = pt[0] + boxHalfW + 5;
+          const maxRight = params.coordSys.x + params.coordSys.width + (pub ? 40 : 28);
+          const textW = labelText.length * (exportMode ? 6.4 : 6.0);
+          const textX = Math.min(rawX, Math.max(pt[0] + 4, maxRight - textW));
           return {
             type: "group",
             children: [
@@ -568,7 +592,7 @@ export class EChartsRoiRenderer extends EChartRenderer {
                 type: "text",
                 style: {
                   text: labelText,
-                  x: pt[0] + boxHalfW + 6,
+                  x: textX,
                   y: labelY,
                   fill: TITLE_INK,
                   font: `600 ${exportMode ? 10.5 : 10}px ui-monospace, SFMono-Regular, Menlo, monospace`,
@@ -584,11 +608,10 @@ export class EChartsRoiRenderer extends EChartRenderer {
       });
     }
 
-    const rightLegendClear = pub ? 16 : 148;
     const rawLegend = compact
       ? {
         type: "scroll", left: 12, right: 12,
-        width: Math.max(120, width - 24),
+        width: legendAvailW,
         bottom: 4, height: 22,
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: exportMode ? 11 : 10.5, fontFamily: FONT_SANS, color: MUTED},
@@ -596,7 +619,7 @@ export class EChartsRoiRenderer extends EChartRenderer {
       }
       : {
         type: "scroll", left: 16, right: rightLegendClear,
-        width: Math.max(120, width - 16 - rightLegendClear),
+        width: legendAvailW,
         top: 8, height: 24,
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: exportMode ? 11.5 : 11, fontFamily: FONT_SANS, color: MUTED},

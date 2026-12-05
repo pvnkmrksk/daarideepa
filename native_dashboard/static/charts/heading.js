@@ -4,8 +4,9 @@ import {
 } from "../spatial/palette_units.js";
 import {
   AXIS_LINE, EChartRenderer, FONT_SANS, LABEL_INK, MUTED, TEAL, animalColor,
-  axisBase, compactPanelLabels, finalizeLegend, isPublicationMode, paletteColor,
-  selectedMap, subplotTagGraphic, subplotTitleStyle, tooltipBase,
+  axisBase, compactPanelLabels, estimateLegendRows, finalizeLegend,
+  isPublicationMode, paletteColor, selectedMap, subplotTagGraphic,
+  subplotTitleStyle, tooltipBase,
 } from "./base.js";
 
 function circularSdDeg(r, explicitSd) {
@@ -84,8 +85,25 @@ export class EChartsHeadingRenderer extends EChartRenderer {
     const cols = autoColumns(count, data.columns), rows = Math.ceil(count / cols);
     const width = Math.max(320, this.host.clientWidth), height = Math.max(360, this.host.clientHeight);
     const compact = width < 540 && data.mode !== "density";
-    const top = compact ? 38 : 56;
-    const bottom = pub ? (compact ? 48 : 30) : (compact ? 68 : 46);
+    const rightLegendClear = pub ? 16 : 148;
+    const legendAvailW = compact ? Math.max(120, width - 24) : Math.max(120, width - 16 - rightLegendClear);
+    const hasLegend = data.mode !== "density";
+    const pubLegendRows = (pub && hasLegend)
+      ? ((data.animalNames?.length || 0) > 18
+        ? 0
+        : estimateLegendRows(data.animalNames, legendAvailW, {
+          itemWidth: compact ? 14 : 16,
+          itemGap: compact ? 10 : 12,
+          fontSize: exportMode ? 11.5 : 10.5,
+        }))
+      : 1;
+    const extraLegendH = pub && hasLegend && pubLegendRows > 1 ? (pubLegendRows - 1) * 19 : 0;
+    const top = (pub && hasLegend && pubLegendRows === 0)
+      ? 24
+      : ((compact ? 38 : 56) + (compact ? 0 : extraLegendH));
+    const bottom = pub
+      ? ((compact ? 58 : 42) + (compact ? extraLegendH : 0))
+      : (compact ? 68 : 46);
     const cellW = width / cols, cellH = (height - top - bottom) / rows;
     const grid = [], xAxis = [], yAxis = [], titles = [], graphic = [];
     const maxTitleChars = Math.max(16, Math.floor((cellW - 76) / 6.2));
@@ -107,11 +125,17 @@ export class EChartsHeadingRenderer extends EChartRenderer {
         height: Math.max(60, cellH - 48),
         containLabel: false,
       });
+      const isBottomRow = (panel + cols) >= count;
       xAxis.push({
         gridIndex: panel, type: "value",
         min: Math.max(0, Number(data.minTime) || 0),
         max: Math.max(.001, data.maxTime),
         ...baseAxis,
+        ...(pub && isBottomRow ? {
+          name: "Local time (s)",
+          nameLocation: "middle",
+          nameGap: 24,
+        } : {}),
       });
       yAxis.push({
         gridIndex: panel, type: "value", min: -180, max: 180, interval: 90,
@@ -158,9 +182,16 @@ export class EChartsHeadingRenderer extends EChartRenderer {
       const angleLabelEvery = Math.max(1, Math.round(data.sectors / 4));
       const zeroSectorIdx = angleLabels.findIndex(v => Math.abs(v) < 1e-6);
       for (let panel = 0; panel < count; panel += 1) {
+        const isBottomRow = (panel + cols) >= count;
         xAxis[panel] = {
           gridIndex: panel, type: "category", data: timeLabels, boundaryGap: true,
           axisLine: baseAxis.axisLine,
+          nameTextStyle: baseAxis.nameTextStyle,
+          ...(pub && isBottomRow ? {
+            name: "Local time (s)",
+            nameLocation: "middle",
+            nameGap: 24,
+          } : {}),
           axisTick: {
             ...baseAxis.axisTick,
             alignWithLabel: true,
@@ -327,11 +358,10 @@ export class EChartsHeadingRenderer extends EChartRenderer {
         markLine: zeroReferenceMarkLine(),
       });
     }
-    const rightLegendClear = pub ? 16 : 148;
     const rawLegend = compact
       ? {
         type: "scroll", left: 12, right: 12,
-        width: Math.max(120, width - 24),
+        width: legendAvailW,
         bottom: 4, height: 22,
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: exportMode ? 11 : 10, fontFamily: FONT_SANS, color: MUTED},
@@ -339,7 +369,7 @@ export class EChartsHeadingRenderer extends EChartRenderer {
       }
       : {
         type: "scroll", left: 16, right: rightLegendClear,
-        width: Math.max(120, width - 16 - rightLegendClear),
+        width: legendAvailW,
         top: 8, height: 24,
         selected: selectedMap(data, this.animalVisibility),
         textStyle: {fontSize: exportMode ? 11.5 : 10.5, fontFamily: FONT_SANS, color: MUTED},

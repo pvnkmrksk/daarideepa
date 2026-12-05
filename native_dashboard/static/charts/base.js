@@ -76,24 +76,56 @@ export function subplotSubtitleStyle(exportMode = false) {
   };
 }
 
-export function finalizeLegend(legend, itemNames, publication = false) {
-  if (!publication || !legend) return legend;
+export function estimateLegendRows(itemNames, availWidth, {itemWidth = 11, itemGap = 12, fontSize = 11} = {}) {
   const names = Array.from(itemNames || [], item => (typeof item === "string" ? item : String(item?.name ?? "")));
-  const itemW = Number(legend.itemWidth) || 12;
-  const itemGap = Number(legend.itemGap) || 12;
-  const charPx = (Number(legend.textStyle?.fontSize) || 11) * 0.58;
-  const estimated = names.reduce((sum, name) => sum + itemW + 6 + name.length * charPx + itemGap, 0);
-  const avail = Number(legend.width) || 600;
-  if (estimated <= avail) {
-    const {
-      pageButtonPosition, pageButtonItemGap, pageIconSize, pageTextStyle, ...rest
-    } = legend;
+  if (!names.length) return 0;
+  const avail = Math.max(180, Number(availWidth) || 600);
+  const charPx = (Number(fontSize) || 11) * 0.62;
+  const iw = Number(itemWidth) || 11;
+  const ig = Number(itemGap) || 12;
+  let rows = 1;
+  let rowUsed = 0;
+  for (const name of names) {
+    const chipW = Math.min(avail, iw + 6 + name.length * charPx + ig);
+    if (rowUsed > 0 && rowUsed + chipW > avail) {
+      rows += 1;
+      rowUsed = chipW;
+    } else {
+      rowUsed += chipW;
+    }
+  }
+  return rows;
+}
+
+export function finalizeLegend(
+  legend,
+  itemNames,
+  publication = false,
+  {maxPlainItems = 18, summaryData = null} = {},
+) {
+  if (!publication || !legend) return legend;
+  const items = Array.from(itemNames || []);
+  const {
+    pageButtonPosition, pageButtonItemGap, pageIconSize, pageTextStyle, height: _fixedHeight, ...rest
+  } = legend;
+  if (items.length > maxPlainItems) {
+    if (Array.isArray(summaryData) && summaryData.length) {
+      return {
+        ...rest,
+        type: "plain",
+        data: summaryData,
+      };
+    }
     return {
       ...rest,
       type: "plain",
+      show: false,
     };
   }
-  return legend;
+  return {
+    ...rest,
+    type: "plain",
+  };
 }
 
 export function getECharts() {

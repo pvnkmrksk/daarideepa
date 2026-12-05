@@ -169,6 +169,12 @@ async function main() {
   assert.equal(g4.pixelWidth, 2200);
   assert.equal(g4.pixelHeight, 2120);
 
+  const g9 = exportMod.talkGrid({panelCount: 9}, defaultNum, () => 2, false);
+  assert.equal(g9.columns, 3);
+  assert.equal(g9.rows, 3);
+  assert.equal(g9.pixelWidth, 3000);
+  assert.equal(g9.pixelHeight, 2940);
+
   // Custom user override is respected
   const customNum = id => (id === 'fig-panel-width' ? 1000 : 950);
   const gCustom = exportMod.talkGrid({panelCount: 2}, customNum, () => 2, false);
@@ -540,6 +546,9 @@ async function main() {
     'renderer.zoomBy(',
     'renderer.panByFraction(',
     'renderer.animateToView(',
+    'hasActivePrimaryWork(',
+    'armDeferredOnComplete',
+    'control.id === "coordinate-space"',
   ]) {
     assert.ok(appJs.includes(hook), `app.js wires ${hook}`);
   }

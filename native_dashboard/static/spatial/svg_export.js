@@ -117,7 +117,7 @@ function buildPanelChromeSvg(parts, layout, panel, pane, shown, data, options) {
   const maxTitleChars = Math.max(12, Math.floor((right - titleX - nReserve) / 6.7));
   const title = rawTitle.length > maxTitleChars ? `${rawTitle.slice(0, maxTitleChars - 1)}…` : rawTitle;
   const nTspan = nText
-    ? `<tspan dx="8" fill="#4c615b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="500">${escapeHtml(nText)}</tspan>`
+    ? `<tspan dx="5" fill="#4c615b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="500"> ${escapeHtml(nText)}</tspan>`
     : "";
   parts.push(`<text x="${num(titleX)}" y="${num(titleY)}" fill="#111e1b" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600">${escapeHtml(title)}${nTspan}</text>`);
 

@@ -292,6 +292,24 @@ async function main() {
     for (const letter of ["a", "b", "c", "d"]) {
       assert.ok(texts.includes(letter), `Targets SVG missing subplot tag '${letter}'`);
     }
+
+    // Regression: rightmost median label on 1024px stage never appends "(n=...)" or overflows 1024px
+    const roiExport = makeProto(ns.EChartsRoiRenderer, roiData, 1024, 728, {exportMode: true});
+    const roiExportOpt = roiExport.option();
+    const xLabelSample = roiExportOpt.xAxis[2].axisLabel.formatter("Blue · R", 3);
+    assert.match(xLabelSample, /^Blue · R\nn=\d+$/, "X-axis category label must place n=... on second line");
+    const medCustom = roiExportOpt.series.filter(s => s.type === "custom" && s.z === 6);
+    assert.equal(medCustom.length, 4);
+    const rightGrid = roiExportOpt.grid[3];
+    const rightCatX = rightGrid.left + rightGrid.width * (3.5 / 4);
+    const renderedRightMed = medCustom[3].renderItem(
+      {dataIndex: 3, coordSys: {x: rightGrid.left, y: rightGrid.top, width: rightGrid.width, height: rightGrid.height}},
+      {coord: () => [rightCatX, rightGrid.top + rightGrid.height * 0.5]},
+    );
+    const medTextNode = renderedRightMed.children[1];
+    assert.ok(!medTextNode.style.text.includes("(n="), `Median label must be compact without (n=...): ${medTextNode.style.text}`);
+    const estRightEdge = medTextNode.style.x + medTextNode.style.text.length * 6.4;
+    assert.ok(estRightEdge <= 1020, `Rightmost median text must stay inside 1024px stage (got ${estRightEdge})`);
   });
 
   // 4. Polar: 45° ticks (0..180..-45), 4px outward ticks, 1.2px #3d504b outer ring, 1.35px rays, 5.4px tips, 3.0px mean & 8.5px median
@@ -361,6 +379,29 @@ async function main() {
     }, 800, 620, {radialMax: 1, densityRadialZoom: 1, exportMode: true});
     const singleOpt = polarSingle.option();
     assert.equal((singleOpt.graphic || []).filter(g => g.panelTag).length, 0, "1-panel Polar must not emit subplot letter");
+
+    // Regression: 8-animal cohort (10 legend items on 880px stage) uses plain wrapped legend (zero pagination arrows)
+    const eightAnimals = Array.from({length: 8}, (_, i) => `demo-2-${i}@VR${(i % 4) + 1}`);
+    const polar8 = makeProto(ns.EChartsPolarRenderer, {
+      ...polarData,
+      animalNames: eightAnimals,
+      animal: [0, 1, 2, 3, 4, 5],
+    }, 880, 496, {radialMax: 1, densityRadialZoom: 1, exportMode: true});
+    const opt8 = polar8.option();
+    assert.equal(opt8.legend.type, "plain", "8-animal Polar export must never emit scroll pagination arrows");
+    assert.ok(opt8.title[0].top >= 80, `2-row wrapped legend must push subplot titles down cleanly (top=${opt8.title[0].top})`);
+    const svg8 = ns.exportChartSvg(polar8, {width: 880, height: 496});
+    assert.ok(!svg8.includes("1/2"), "Exported 8-animal Polar SVG must not contain 1/2 pagination text");
+
+    // 25-animal cohort in exportMode caps Polar legend cleanly to summary items
+    const manyAnimals = Array.from({length: 25}, (_, i) => `moth-session-${i + 1}@VR${(i % 4) + 1}`);
+    const polar25 = makeProto(ns.EChartsPolarRenderer, {
+      ...polarData,
+      animalNames: manyAnimals,
+    }, 880, 496, {radialMax: 1, densityRadialZoom: 1, exportMode: true});
+    const opt25 = polar25.option();
+    assert.equal(opt25.legend.type, "plain");
+    assert.equal(opt25.legend.data.length, 2, "Huge cohort Polar export caps legend to Population mean + Circular median");
   });
 
   // 5. Heading & Histogram: 2.1px mean traces + 0.16 SD ribbon, -180..180 ticks + 1.15px 0° ref line, 1px-bordered [2,2,0,0] bars
@@ -405,6 +446,7 @@ async function main() {
     const sliderZoom = hExportOpt.dataZoom.find(dz => dz.type === "slider");
     assert.ok(insideZoom && insideZoom.show !== false);
     assert.equal(sliderZoom.show, false);
+    assert.equal(hExportOpt.xAxis[0].name, "Local time (s)", "Bottom-row Heading export must label X-axis Local time (s)");
     headingMean.exportMode = false;
 
     const hSvg = ns.exportChartSvg(headingMean, {width: 1100, height: 620});

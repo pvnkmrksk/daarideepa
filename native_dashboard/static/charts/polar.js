@@ -6,9 +6,9 @@ import {
 import {
   AXIS_LINE, CORAL, EChartRenderer, FONT_SANS, GRID, LABEL_INK, MARKER_OPACITY,
   MARKER_RIM, MARKER_RIM_WIDTH, MUTED, SUBTLE, TITLE_INK, animalColor,
-  compactPanelLabels, finalizeLegend, isPublicationMode, paletteColor,
-  selectedMap, subplotSubtitleStyle, subplotTagGraphic, subplotTitleStyle,
-  tooltipBase, truncateLabel,
+  compactPanelLabels, estimateLegendRows, finalizeLegend, isPublicationMode,
+  paletteColor, selectedMap, subplotSubtitleStyle, subplotTagGraphic,
+  subplotTitleStyle, tooltipBase, truncateLabel,
 } from "./base.js";
 
 function zeroCenteredSectorIndex(angleDeg, bins) {
@@ -122,8 +122,23 @@ export class EChartsPolarRenderer extends EChartRenderer {
     const width = Math.max(260, rawHostW - rightReserve);
     const height = Math.max(320, this.host.clientHeight);
     const mode = data.mode || "vectors";
-    const top = pub ? (compact ? 42 : 66) : (compact && mode === "vectors" ? 38 : 56);
-    const bottom = pub ? (compact ? 36 : 22) : (compact && mode === "vectors" ? 32 : 0);
+    const rightClear = pub ? (scale ? 74 : 14) : (scale ? 156 : 140);
+    const legendAvailW = compact
+      ? Math.max(120, rawHostW - 10 - (scale ? 74 : 10))
+      : Math.max(120, rawHostW - 14 - rightClear);
+    const estLegendItems = mode === "vectors" ? ((data.animalNames?.length || 0) + 2) : 0;
+    const pubLegendRows = (pub && mode === "vectors")
+      ? (estLegendItems > 18
+        ? 1
+        : estimateLegendRows(
+          [...(data.animalNames || []), "Population mean", "Circular median"],
+          legendAvailW,
+          {itemWidth: compact ? 9 : 10, itemGap: compact ? 10 : 12, fontSize: exportMode ? 11.5 : 10.5},
+        ))
+      : 1;
+    const extraLegendH = (pub && mode === "vectors") ? Math.max(0, pubLegendRows - 1) * 19 : 0;
+    const top = (pub ? (compact ? 42 : 66) : (compact && mode === "vectors" ? 38 : 56)) + (compact ? 0 : extraLegendH);
+    const bottom = (pub ? (compact ? 36 : 22) : (compact && mode === "vectors" ? 32 : 0)) + (compact ? extraLegendH : 0);
     const cellW = width / cols, cellH = (height - top - bottom) / rows;
     const polar = [], angleAxis = [], radiusAxis = [], titles = [], panelTags = [];
     const visibleStats = this._visibleStats(data);
@@ -468,6 +483,10 @@ export class EChartsPolarRenderer extends EChartRenderer {
       formatter: value => (scale.integer ? String(Math.round(value)) : formatNumber(value, 1)),
     }] : undefined;
 
+    const summaryLegendItems = [
+      {name: "Population mean", icon: "roundRect", itemStyle: {color: TITLE_INK}},
+      {name: "Circular median", icon: "diamond", itemStyle: {color: CORAL}},
+    ];
     const legendData = [
       ...(data.animalNames || []).map((name, idx) => (scale
         ? {
@@ -483,8 +502,7 @@ export class EChartsPolarRenderer extends EChartRenderer {
               ? animalColor(idx) : MUTED,
           },
         })),
-      {name: "Population mean", icon: "roundRect", itemStyle: {color: TITLE_INK}},
-      {name: "Circular median", icon: "diamond", itemStyle: {color: CORAL}},
+      ...summaryLegendItems,
     ];
 
     const zoomText = radialMax < .999
@@ -500,11 +518,10 @@ export class EChartsPolarRenderer extends EChartRenderer {
     // Dock scrollable legend at the bottom in narrow/Overview panes so pagination
     // never collides with top-right toolbox icons; otherwise pass explicit pixel width
     // so ECharts ScrollableLegendModel never resets right:null over the toolbox.
-    const rightClear = pub ? (scale ? 74 : 14) : (scale ? 156 : 140);
     const rawLegend = compact
       ? {
         type: "scroll", left: 10, right: scale ? 74 : 10,
-        width: Math.max(120, rawHostW - 10 - (scale ? 74 : 10)),
+        width: legendAvailW,
         bottom: 4, height: 22,
         pageButtonItemGap: 4, pageIconSize: 10,
         data: legendData,
@@ -514,7 +531,7 @@ export class EChartsPolarRenderer extends EChartRenderer {
       }
       : {
         type: "scroll", left: 14, right: rightClear,
-        width: Math.max(120, rawHostW - 14 - rightClear),
+        width: legendAvailW,
         top: 8, height: 24,
         pageButtonPosition: "end", pageIconSize: 10,
         data: legendData,
@@ -522,7 +539,10 @@ export class EChartsPolarRenderer extends EChartRenderer {
         textStyle: {fontSize: exportMode ? 11.5 : 10.5, fontFamily: FONT_SANS, color: MUTED},
         itemWidth: 10, itemHeight: 10, itemGap: 12,
       };
-    const legendConfig = finalizeLegend(rawLegend, legendData, pub);
+    const legendConfig = finalizeLegend(rawLegend, legendData, pub, {
+      maxPlainItems: 18,
+      summaryData: summaryLegendItems,
+    });
 
     return {
       ...this.base("polar-direction", false), title: titles,
@@ -546,7 +566,7 @@ export class EChartsPolarRenderer extends EChartRenderer {
       polar, angleAxis, radiusAxis, series, visualMap,
       graphic: [
         {
-          type: "text", left: 14, top: compact ? 10 : 34, silent: true,
+          type: "text", left: 14, top: compact ? 10 : (34 + extraLegendH), silent: true,
           style: {text: zoomText, fill: SUBTLE, font: `500 ${exportMode ? 11 : 10.5}px ${FONT_SANS}`},
         },
         ...panelTags,
