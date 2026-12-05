@@ -512,6 +512,7 @@ export class TrajectoryRenderer extends SpatialBase {
       drawPanelChrome(this.ctx, this.width, this.height, this.data, this.view, {
         cleanMode: this.cleanMode,
         exportMode: Boolean(this.exportMode),
+        suppressSubplotTags: Boolean(this.suppressSubplotTags),
         hideTicks: this.cleanMode,
         showGrid: this.gridVisible && !this.cleanMode,
         scaleBar: true,
@@ -579,11 +580,16 @@ export class TrajectoryRenderer extends SpatialBase {
       }
     }
   }
-  snapshotDataUrl(exportWidth = 1200, exportHeight = 700, {exportScale = 2.5, exportMode = true} = {}) {
+  snapshotDataUrl(
+    exportWidth = 1200,
+    exportHeight = 700,
+    {exportScale = 2.5, exportMode = true, suppressSubplotTags = false} = {},
+  ) {
     if (!this.data) return null;
     const previousWidth = this.width, previousHeight = this.height;
     const previousDprOverride = this._dprOverride;
     const previousExportMode = this.exportMode;
+    const previousSuppressTags = this.suppressSubplotTags;
     exportWidth = Math.max(320, Math.round(Number(exportWidth) || 1200));
     exportHeight = Math.max(240, Math.round(Number(exportHeight) || 700));
     const rawScale = Number.isFinite(Number(exportScale)) && Number(exportScale) > 0
@@ -594,10 +600,12 @@ export class TrajectoryRenderer extends SpatialBase {
       : 4800;
     const targetScale = Math.min(4, Math.max(1, Math.min(rawScale, maxBufferDim / Math.max(exportWidth, exportHeight))));
     const staged = this.width !== exportWidth || this.height !== exportHeight
-      || this._dprOverride !== targetScale || Boolean(this.exportMode) !== Boolean(exportMode);
+      || this._dprOverride !== targetScale || Boolean(this.exportMode) !== Boolean(exportMode)
+      || Boolean(this.suppressSubplotTags) !== Boolean(suppressSubplotTags);
     try {
       this._dprOverride = targetScale;
       this.exportMode = Boolean(exportMode);
+      this.suppressSubplotTags = Boolean(suppressSubplotTags);
       if (staged) {
         this.width = exportWidth; this.height = exportHeight;
         this.resize();
@@ -629,6 +637,7 @@ export class TrajectoryRenderer extends SpatialBase {
     } finally {
       this._dprOverride = previousDprOverride;
       this.exportMode = previousExportMode;
+      this.suppressSubplotTags = previousSuppressTags;
       if (staged) {
         this.width = previousWidth; this.height = previousHeight;
         this.resize(); this.draw();

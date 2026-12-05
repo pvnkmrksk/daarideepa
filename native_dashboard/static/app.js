@@ -1879,9 +1879,7 @@ function redrawCharts(preserveZoom = true) {
     renderer.chart?.resize?.({animation: {duration: 0}});
     renderer.cleanMode = isClean;
     renderer.publicationMode = isClean;
-    if (typeof renderer.setCleanMode === "function") {
-      renderer.setCleanMode(isClean);
-    } else if (!hasNativePubHook) {
+    if (!hasNativePubHook && typeof renderer.setCleanMode !== "function") {
       renderer.exportMode = isClean;
     }
     if (renderer.data) {
@@ -2812,6 +2810,7 @@ function setCleanMode(enabled) {
   const next = Boolean(enabled);
   shell.classList.toggle("clean-mode", next);
   document.body.classList.toggle("clean-mode", next);
+  document.documentElement?.classList?.toggle("clean-mode", next);
   if (next) {
     if (byId("source-popover")) byId("source-popover").open = false;
     setCurtainPalette(false);

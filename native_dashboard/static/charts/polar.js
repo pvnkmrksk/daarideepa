@@ -63,6 +63,11 @@ export class EChartsPolarRenderer extends EChartRenderer {
     });
   }
   setRadialZoomEnabled(value) { this.radialZoomEnabled = !!value; }
+  resetZoom() {
+    this.radialMax = 1;
+    this.densityRadialZoom = 1;
+    if (this.data) this.draw();
+  }
   onVisibilityMutated() { this.draw(); }
   setAnimalVisibility(value) {
     const next = value ? [...value] : null;
@@ -131,7 +136,8 @@ export class EChartsPolarRenderer extends EChartRenderer {
     const densityZoom = Number.isFinite(this.densityRadialZoom) ? this.densityRadialZoom : 1;
     const rStep = radialMax / 4;
     const rDigits = rStep >= 0.2 ? 2 : 3;
-    const maxTitleChars = Math.max(16, Math.floor((cellW - (pub && count > 1 ? 38 : 24)) / 6.2));
+    const showTags = pub && !this.suppressSubplotTags && count > 1;
+    const maxTitleChars = Math.max(16, Math.floor((cellW - (showTags ? 38 : 24)) / 6.2));
     const shortTitles = compactPanelLabels(
       Array.from({length: count}, (_, p) => data.panelNames?.[p] || "All data"),
       maxTitleChars,
@@ -146,7 +152,7 @@ export class EChartsPolarRenderer extends EChartRenderer {
         center: [col * cellW + cellW / 2, top + row * cellH + cellH * (pub ? .56 : .54)],
         radius: panelRadius,
       });
-      if (pub && count > 1) {
+      if (showTags) {
         panelTags.push(subplotTagGraphic(panel, col * cellW + 12, top + row * cellH + 2));
       }
       angleAxis.push({
@@ -201,7 +207,7 @@ export class EChartsPolarRenderer extends EChartRenderer {
         text: `${panelTitle}${annotation}`,
         subtext: subParts.join(" · "),
         itemGap: 2,
-        left: col * cellW + (pub && count > 1 ? 28 : 14),
+        left: col * cellW + (showTags ? 28 : 14),
         top: top + row * cellH + 2,
         textStyle: subplotTitleStyle(),
         subtextStyle: subplotSubtitleStyle(exportMode),

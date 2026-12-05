@@ -508,6 +508,11 @@ export class EChartRenderer {
       toolbox: pub ? {show: false} : toolbox(name, zoom, options),
     };
   }
+  resetZoom() {
+    this._yZoomState = [];
+    this.chart?.dispatchAction?.({type: "restore"});
+    if (this.data) this.draw(false);
+  }
   draw(preserveZoom = false) {
     if (!this.data) return;
     const option = this.option();
@@ -515,9 +520,12 @@ export class EChartRenderer {
       const {startValue, endValue, start, end, ...configuration} = item;
       return configuration;
     });
+    if (preserveZoom && !Object.prototype.hasOwnProperty.call(option, "graphic")) {
+      option.graphic = [];
+    }
     this.chart.setOption(option, {
       notMerge: !preserveZoom,
-      ...(preserveZoom ? {replaceMerge: ["series"]} : {}),
+      ...(preserveZoom ? {replaceMerge: ["series", "graphic", "legend"]} : {}),
       lazyUpdate: false,
     });
     this.appliedAnimalVisibility = (this.data.animalNames || []).map(
@@ -613,16 +621,21 @@ export class EChartRenderer {
  * Render any `EChartRenderer` instance into a standalone vector SVG string via
  * an offscreen `{renderer: "svg"}` ECharts instance, preserving exact option parity.
  */
-export function exportChartSvg(chartRenderer, {width = null, height = null, columns = null} = {}) {
+export function exportChartSvg(
+  chartRenderer,
+  {width = null, height = null, columns = null, suppressSubplotTags = false} = {},
+) {
   const ECHARTS = getECharts();
   if (!chartRenderer?.data || !ECHARTS) return null;
   const exportW = Math.max(320, Math.round(Number(width) || chartRenderer.host?.clientWidth || 1200));
   const exportH = Math.max(240, Math.round(Number(height) || chartRenderer.host?.clientHeight || 750));
   const previousColumns = chartRenderer.data.columns;
   const previousExportMode = chartRenderer.exportMode;
+  const previousSuppressTags = chartRenderer.suppressSubplotTags;
   const originalHost = chartRenderer.host;
   if (columns != null) chartRenderer.data.columns = columns;
   chartRenderer.exportMode = true;
+  chartRenderer.suppressSubplotTags = Boolean(suppressSubplotTags);
 
   let staging = null;
   if (typeof document !== "undefined" && document.createElement) {
@@ -671,6 +684,7 @@ export function exportChartSvg(chartRenderer, {width = null, height = null, colu
     chartRenderer.host = originalHost;
     chartRenderer.data.columns = previousColumns;
     chartRenderer.exportMode = previousExportMode;
+    chartRenderer.suppressSubplotTags = previousSuppressTags;
     svgChart?.dispose?.();
     staging?.remove?.();
   }

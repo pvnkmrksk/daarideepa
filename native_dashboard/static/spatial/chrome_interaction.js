@@ -151,7 +151,7 @@ export function drawPanelChrome(ctx, width, height, data, view, options = {}) {
     options.cleanMode || options.hideTicks
     || (typeof document !== "undefined" && document.documentElement?.classList?.contains?.("clean-mode")),
   );
-  const showSubplotTags = Boolean(options.exportMode || isCleanMode) && count > 1;
+  const showSubplotTags = !options.suppressSubplotTags && Boolean(options.exportMode || isCleanMode) && count > 1;
   const axisLabels = spatialAxisLabels(data);
   ctx.save();
   for (let panel = 0; panel < count; panel += 1) {
@@ -761,6 +761,7 @@ export class SpatialBase {
     this.gridVisible = true;
     this.cleanMode = false;
     this.exportMode = false;
+    this.suppressSubplotTags = false;
     this._dprOverride = null;
     this._viewAnimFrame = null;
     this._targetView = null;
@@ -1038,6 +1039,7 @@ export class CanvasSpatialRenderer extends SpatialBase {
       ...opts,
       cleanMode: this.cleanMode,
       exportMode: Boolean(this.exportMode),
+      suppressSubplotTags: Boolean(this.suppressSubplotTags),
       hideTicks: this.cleanMode,
       showGrid: this.gridVisible && !this.cleanMode,
       scaleBar: true,
@@ -1048,11 +1050,16 @@ export class CanvasSpatialRenderer extends SpatialBase {
     drawGridMarginals(this.ctx, this.width, this.height, this.data, this.view, this.marginalsVisible, opts);
     drawMirrorGuide(this.ctx, this.width, this.height, this.data, this.view, this.mirrorGuide, opts);
   }
-  snapshotDataUrl(exportWidth = 1200, exportHeight = 700, {exportScale = 2.5, exportMode = true} = {}) {
+  snapshotDataUrl(
+    exportWidth = 1200,
+    exportHeight = 700,
+    {exportScale = 2.5, exportMode = true, suppressSubplotTags = false} = {},
+  ) {
     if (!this.data || !this.canvas) return null;
     const previousWidth = this.width, previousHeight = this.height;
     const previousDprOverride = this._dprOverride;
     const previousExportMode = this.exportMode;
+    const previousSuppressTags = this.suppressSubplotTags;
     exportWidth = Math.max(320, Math.round(Number(exportWidth) || this.width || 1200));
     exportHeight = Math.max(240, Math.round(Number(exportHeight) || this.height || 700));
     const rawScale = Number.isFinite(Number(exportScale)) && Number(exportScale) > 0
@@ -1060,10 +1067,12 @@ export class CanvasSpatialRenderer extends SpatialBase {
       : effectiveDevicePixelRatio();
     const targetScale = Math.min(4, Math.max(1, Math.min(rawScale, 4800 / Math.max(exportWidth, exportHeight))));
     const staged = this.width !== exportWidth || this.height !== exportHeight
-      || this._dprOverride !== targetScale || Boolean(this.exportMode) !== Boolean(exportMode);
+      || this._dprOverride !== targetScale || Boolean(this.exportMode) !== Boolean(exportMode)
+      || Boolean(this.suppressSubplotTags) !== Boolean(suppressSubplotTags);
     try {
       this._dprOverride = targetScale;
       this.exportMode = Boolean(exportMode);
+      this.suppressSubplotTags = Boolean(suppressSubplotTags);
       if (staged) {
         this.width = exportWidth;
         this.height = exportHeight;
@@ -1075,6 +1084,7 @@ export class CanvasSpatialRenderer extends SpatialBase {
     } finally {
       this._dprOverride = previousDprOverride;
       this.exportMode = previousExportMode;
+      this.suppressSubplotTags = previousSuppressTags;
       if (staged) {
         this.width = previousWidth;
         this.height = previousHeight;

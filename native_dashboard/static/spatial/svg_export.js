@@ -81,7 +81,7 @@ function buildPanelChromeSvg(parts, layout, panel, pane, shown, data, options) {
   const zTicks = niceTicks(shown.zmin, shown.zmax, 5);
   const count = Math.max(1, Number(data?.panelCount) || 1);
   const hideTicks = Boolean(options.hideTicks ?? options.cleanMode);
-  const showSubplotTags = Boolean(options.exportMode || options.cleanMode) && count > 1;
+  const showSubplotTags = !options.suppressSubplotTags && Boolean(options.exportMode || options.cleanMode) && count > 1;
   const axisLabels = spatialAxisLabels(data);
 
   if (options.showGrid && !options.cleanMode) {
@@ -527,6 +527,7 @@ export function exportSpatialSvg(renderer, state = {}) {
     buildPanelChromeSvg(parts, layout, panel, pane, shown, data, {
       cleanMode,
       exportMode,
+      suppressSubplotTags: Boolean(state.suppressSubplotTags ?? renderer.suppressSubplotTags),
       hideTicks: Boolean(state.hideTicks ?? cleanMode),
       showGrid: Boolean(state.showGrid ?? renderer.gridVisible ?? true),
       roisVisible: Boolean(state.roisVisible ?? renderer.roisVisible ?? true),

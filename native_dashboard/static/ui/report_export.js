@@ -152,15 +152,23 @@ export function chartExportLayout(numberValue, height = 700, product = null, vis
   };
 }
 
-export function snapshotSpatialRenderer(renderer, product, numberValue, effectiveDevicePixelRatio) {
+export function snapshotSpatialRenderer(
+  renderer,
+  product,
+  numberValue,
+  effectiveDevicePixelRatio,
+  {suppressSubplotTags = false} = {},
+) {
   if (!renderer?.data || !product) return null;
   const layout = talkGrid(product, numberValue, effectiveDevicePixelRatio, false);
   const previousColumns = renderer.data.columns;
   const previousWidth = renderer.width;
   const previousHeight = renderer.height;
   const previousExportMode = renderer.exportMode;
+  const previousSuppressTags = renderer.suppressSubplotTags;
   renderer.data.columns = layout.columns;
   renderer.exportMode = true;
+  renderer.suppressSubplotTags = Boolean(suppressSubplotTags);
   try {
     if (typeof renderer.snapshotDataUrl === "function") {
       const fnSource = Function.prototype.toString.call(renderer.snapshotDataUrl);
@@ -177,6 +185,7 @@ export function snapshotSpatialRenderer(renderer, product, numberValue, effectiv
       return renderer.snapshotDataUrl(stageW, stageH, {
         exportScale: EXPORT_PIXEL_RATIO,
         exportMode: true,
+        ...(suppressSubplotTags ? {suppressSubplotTags: true} : {}),
       });
     }
     const dpr = Math.max(1, typeof effectiveDevicePixelRatio === "function" ? effectiveDevicePixelRatio() : 1);
@@ -199,6 +208,7 @@ export function snapshotSpatialRenderer(renderer, product, numberValue, effectiv
   } finally {
     renderer.data.columns = previousColumns;
     renderer.exportMode = previousExportMode;
+    renderer.suppressSubplotTags = previousSuppressTags;
     if (typeof renderer.snapshotDataUrl === "function") renderer.draw();
     else {
       renderer.width = previousWidth;
@@ -225,15 +235,25 @@ function sanitizePublicationChartOption(option) {
   return option;
 }
 
-export function snapshotChart(renderer, numberValue, effectiveDevicePixelRatio, height = 700, product = null, visualCells = null) {
+export function snapshotChart(
+  renderer,
+  numberValue,
+  effectiveDevicePixelRatio,
+  height = 700,
+  product = null,
+  visualCells = null,
+  {suppressSubplotTags = false} = {},
+) {
   if (!renderer?.data || !globalThis.echarts) return null;
   const layout = chartExportLayout(numberValue, height, product, visualCells);
   const previousColumns = renderer.data.columns;
   const previousExportMode = renderer.exportMode;
   const previousCleanMode = renderer.cleanMode;
+  const previousSuppressTags = renderer.suppressSubplotTags;
   if (product && layout.columns) renderer.data.columns = layout.columns;
   renderer.exportMode = true;
   renderer.cleanMode = true;
+  renderer.suppressSubplotTags = Boolean(suppressSubplotTags);
   const staging = document.createElement("div");
   staging.style.cssText = `position:fixed;left:-20000px;top:0;width:${layout.stageWidth}px;height:${layout.stageHeight}px;background:#ffffff`;
   document.body.appendChild(staging);
@@ -255,6 +275,7 @@ export function snapshotChart(renderer, numberValue, effectiveDevicePixelRatio, 
     renderer.data.columns = previousColumns;
     renderer.exportMode = previousExportMode;
     renderer.cleanMode = previousCleanMode;
+    renderer.suppressSubplotTags = previousSuppressTags;
     chart?.dispose();
     staging.remove();
   }
@@ -331,11 +352,12 @@ export async function snapshotOverviewComposite(ctx) {
     products, trajectoryRenderer, heatmapRenderer, directionRenderer, polarRenderer,
     numberValue, effectiveDevicePixelRatio,
   } = ctx;
+  const quadOpts = {suppressSubplotTags: true};
   const urls = [
-    ["a", "Paths · Trajectory field", snapshotSpatialRenderer(trajectoryRenderer, products.trajectory, numberValue, effectiveDevicePixelRatio)],
-    ["b", "Occupancy · Spatial density", snapshotSpatialRenderer(heatmapRenderer, products.heatmap, numberValue, effectiveDevicePixelRatio)],
-    ["c", "Flow · Local direction field", snapshotSpatialRenderer(directionRenderer, products.direction, numberValue, effectiveDevicePixelRatio)],
-    ["d", "Polar · Trial resultants", snapshotChart(polarRenderer, numberValue, effectiveDevicePixelRatio, 700, products.polar)],
+    ["a", "Paths · Trajectory field", snapshotSpatialRenderer(trajectoryRenderer, products.trajectory, numberValue, effectiveDevicePixelRatio, quadOpts)],
+    ["b", "Occupancy · Spatial density", snapshotSpatialRenderer(heatmapRenderer, products.heatmap, numberValue, effectiveDevicePixelRatio, quadOpts)],
+    ["c", "Flow · Local direction field", snapshotSpatialRenderer(directionRenderer, products.direction, numberValue, effectiveDevicePixelRatio, quadOpts)],
+    ["d", "Polar · Trial resultants", snapshotChart(polarRenderer, numberValue, effectiveDevicePixelRatio, 700, products.polar, null, quadOpts)],
   ];
   const loaded = await Promise.all(urls.map(async ([tag, label, url]) => [tag, label, await loadImageElement(url)]));
   const valid = loaded.filter(([, , img]) => Boolean(img));
@@ -473,6 +495,7 @@ function fallbackChartSvg(renderer, numberValue, effectiveDevicePixelRatio, heig
     renderer.data.columns = previousColumns;
     renderer.exportMode = previousExportMode;
     renderer.cleanMode = previousCleanMode;
+    renderer.suppressSubplotTags = previousSuppressTags;
     chart?.dispose();
     staging.remove();
   }
@@ -660,7 +683,7 @@ export function composeOverview2x2Svg(quadrants) {
   return parts.join("");
 }
 
-function singleSpatialSvg(view, renderer, product, ctx) {
+function singleSpatialSvg(view, renderer, product, ctx, {suppressSubplotTags = false} = {}) {
   const {SpatialModule, byId, numberValue, formatNumber, effectiveDevicePixelRatio} = ctx;
   if (!product) return null;
   const grid = talkGrid(product, numberValue, effectiveDevicePixelRatio, false);
@@ -671,15 +694,16 @@ function singleSpatialSvg(view, renderer, product, ctx) {
       columns: grid.columns,
       panelWidth: stagePanelW,
       panelHeight: stagePanelH,
+      ...(suppressSubplotTags ? {suppressSubplotTags: true} : {}),
     });
   }
   if (typeof renderer?.exportSvg === "function") return renderer.exportSvg(product);
   if (view === "trajectory") return fallbackTrajectorySvg(renderer, product, byId, formatNumber);
-  const png = snapshotSpatialRenderer(renderer, product, numberValue, effectiveDevicePixelRatio);
+  const png = snapshotSpatialRenderer(renderer, product, numberValue, effectiveDevicePixelRatio, {suppressSubplotTags});
   return wrapPngInVectorChromeSvg(png, view, Math.round(grid.pixelWidth / 2), Math.round(grid.pixelHeight / 2));
 }
 
-function singleChartSvg(renderer, h, prod, cells, ctx) {
+function singleChartSvg(renderer, h, prod, cells, ctx, {suppressSubplotTags = false} = {}) {
   const {ChartsModule, numberValue, effectiveDevicePixelRatio} = ctx;
   if (!renderer?.data) return null;
   const layout = chartExportLayout(numberValue, h, prod, cells);
@@ -688,6 +712,7 @@ function singleChartSvg(renderer, h, prod, cells, ctx) {
       width: layout.stageWidth,
       height: layout.stageHeight,
       columns: prod ? layout.columns : null,
+      ...(suppressSubplotTags ? {suppressSubplotTags: true} : {}),
     });
   }
   return fallbackChartSvg(renderer, numberValue, effectiveDevicePixelRatio, h, prod, cells);
@@ -706,11 +731,12 @@ export function exportActiveFigureSvg(ctx) {
   } = ctx;
 
   if (currentView === "compare") {
+    const quadOpts = {suppressSubplotTags: true};
     const svgText = composeOverview2x2Svg([
-      ["Paths · Trajectory field", singleSpatialSvg("trajectory", trajectoryRenderer, products.trajectory, ctx)],
-      ["Occupancy · Spatial density", singleSpatialSvg("occupancy", heatmapRenderer, products.heatmap, ctx)],
-      ["Flow · Local direction field", singleSpatialSvg("direction", directionRenderer, products.direction, ctx)],
-      ["Polar · Trial resultants", singleChartSvg(polarRenderer, 700, products.polar, null, ctx)],
+      ["Paths · Trajectory field", singleSpatialSvg("trajectory", trajectoryRenderer, products.trajectory, ctx, quadOpts)],
+      ["Occupancy · Spatial density", singleSpatialSvg("occupancy", heatmapRenderer, products.heatmap, ctx, quadOpts)],
+      ["Flow · Local direction field", singleSpatialSvg("direction", directionRenderer, products.direction, ctx, quadOpts)],
+      ["Polar · Trial resultants", singleChartSvg(polarRenderer, 700, products.polar, null, ctx, quadOpts)],
     ]);
     if (!svgText) {
       setStatus("error", "SVG export failed", "Open a rendered overview before exporting SVG.");
