@@ -18,7 +18,9 @@ import uuid
 
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 
-from trajectory_dashboard.ingest import is_appledouble_name
+from trajectory_dashboard.drop import resolve_drop
+from trajectory_dashboard.ingest import is_appledouble_name, is_candidate_csv
+from trajectory_dashboard.io import _normalize_source_pattern
 
 from .browse import browse_directory, drop_search_roots
 from .dataset import DEMO_DIR, NativeDataset, NativeDatasetError, load_native_dataset
@@ -28,10 +30,6 @@ from .replay import install_replay_routes
 
 LOGGER = logging.getLogger("trajectory.native")
 STATIC_DIR = Path(__file__).with_name("static")
-_DROP_PRUNE = {
-    ".git", "node_modules", ".venv", "venv", "__pycache__", ".next",
-    "dist", "build", ".cache", "Library", ".Trash", ".Spotlight-V100", ".fseventsd",
-}
 _DROP_ALLOWED_SUFFIXES = (".csv", ".csv.gz", ".json")
 _STAGED_DROPS_MAX = 3
 _STAGED_DROPS: "OrderedDict[str, tuple[str, str]]" = OrderedDict()
@@ -60,7 +58,7 @@ def _safe_relative_drop_path(raw_path: str, fallback_folder: str) -> list[str] |
     parts = [part for part in text.split("/") if part not in ("", ".")]
     if not parts:
         return None
-    if is_appledouble_name(parts[-1]):
+    if is_appledouble_name(parts[-1]) or (not text.lower().endswith(".json") and not is_candidate_csv(parts[-1])):
         return None
     if any(part == ".." or ":" in part or "\x00" in part for part in parts):
         return None
@@ -131,78 +129,6 @@ def _drop_search_roots() -> list[str]:
     return drop_search_roots()
 
 
-def _normalise_drop_manifest(folder: str, files: list[Any]) -> dict[str, int | None]:
-    manifest: dict[str, int | None] = {}
-    for item in files:
-        raw_path = item.get("path") if isinstance(item, dict) else item
-        raw_size = item.get("size") if isinstance(item, dict) else None
-        path = str(raw_path or "").replace("\\", "/").lstrip("/")
-        if not path.lower().endswith((".csv", ".csv.gz")):
-            continue
-        parts = [part for part in path.split("/") if part not in ("", ".")]
-        if parts and parts[0] == folder:
-            parts = parts[1:]
-        if not parts or any(part == ".." for part in parts):
-            continue
-        if is_appledouble_name(parts[-1]):
-            continue
-        manifest["/".join(parts)] = int(raw_size) if raw_size is not None else None
-    return manifest
-
-
-def _candidate_manifest(folder: str) -> dict[str, int]:
-    root = Path(folder)
-    paths = [*root.rglob("*.csv"), *root.rglob("*.csv.gz")]
-    return {
-        path.relative_to(root).as_posix(): path.stat().st_size
-        for path in sorted(set(paths))
-        if not is_appledouble_name(path.name) and path.is_file()
-    }
-
-
-def _resolve_dropped_folder(folder: str, files: list[Any]) -> str | None:
-    """Resolve a dropped folder by its complete relative CSV manifest (ignoring ``._*``)."""
-
-    folder = os.path.basename(str(folder or "").strip())
-    expected = _normalise_drop_manifest(folder, files)
-    if not folder or not expected:
-        return None
-    visited = 0
-    matches: list[str] = []
-    for root in _drop_search_roots():
-        root_depth = root.rstrip(os.sep).count(os.sep)
-        for dirpath, dirnames, _ in os.walk(root):
-            visited += 1
-            if visited > 160_000:
-                return None
-            if dirpath.count(os.sep) - root_depth >= 8:
-                dirnames[:] = []
-                continue
-            dirnames[:] = [
-                name for name in dirnames
-                if not name.startswith(".") and name not in _DROP_PRUNE
-            ]
-            if os.path.basename(dirpath) != folder:
-                continue
-            actual = _candidate_manifest(dirpath)
-            if set(actual) != set(expected):
-                continue
-            if any(size is not None and actual[path] != size
-                   for path, size in expected.items()):
-                continue
-            resolved = os.path.realpath(dirpath)
-            if resolved not in matches:
-                matches.append(resolved)
-    if len(matches) != 1:
-        return None
-    resolved = matches[0]
-    return (
-        os.path.relpath(resolved, os.getcwd())
-        if resolved.startswith(os.path.realpath(os.getcwd()) + os.sep)
-        else resolved
-    )
-
-
 def _is_loopback_request() -> bool:
     addr = request.remote_addr or ""
     return addr in {"127.0.0.1", "::1", ""}
@@ -239,6 +165,29 @@ def create_native_app(
 ) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["NATIVE_DEFAULT_SOURCE"] = str(default_source or "")
+    active_loads = {}
+    progress_lock = threading.Lock()
+
+    def load_with_progress(pattern):
+        token = request.headers.get("X-Load-Id", "")
+        if not re.fullmatch(r"[a-f0-9]{32}", token):
+            return load_native_dataset(pattern)
+
+        def report(done, total, completed_bytes, total_bytes):
+            with progress_lock:
+                active_loads[token] = dict(done=done, total=total,
+                                           completedBytes=completed_bytes, totalBytes=total_bytes)
+        try:
+            return load_native_dataset(pattern, progress=report)
+        finally:
+            with progress_lock:
+                active_loads.pop(token, None)
+
+    @app.get("/api/load-progress")
+    def load_progress():
+        with progress_lock:
+            snapshot = active_loads.get(request.args.get("id"), {})
+        return jsonify(snapshot), 200, {"Cache-Control": "no-store"}
 
     @app.after_request
     def browser_headers(response):
@@ -276,7 +225,9 @@ def create_native_app(
         started = time.perf_counter()
         try:
             pattern = _resolve_drop_handle(raw_pattern)
-            dataset = load_native_dataset(pattern)
+            if pattern != "daarideepa:demo":
+                pattern = _normalize_source_pattern(pattern)
+            dataset = load_with_progress(pattern)
         except NativeDatasetError as exc:
             return jsonify({"error": str(exc)}), 400
         except Exception as exc:
@@ -305,7 +256,7 @@ def create_native_app(
             handle, load_dir, csv_count, json_count = _stage_uploaded_drop(
                 folder_hint, uploads, rel_paths
             )
-            dataset = load_native_dataset(load_dir)
+            dataset = load_with_progress(load_dir)
         except NativeDatasetError as exc:
             return jsonify({"error": str(exc)}), 400
         except Exception as exc:
@@ -329,9 +280,9 @@ def create_native_app(
     @app.post("/api/resolve-drop")
     def api_resolve_drop():
         payload = request.get_json(silent=True) or {}
-        pattern = _resolve_dropped_folder(
+        pattern = resolve_drop(
             str(payload.get("folder") or ""),
-            list(payload.get("files") or []),
+            list(payload.get("files") or []), _drop_search_roots(),
         )
         if not pattern:
             return jsonify({

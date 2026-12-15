@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import csv
 from dataclasses import dataclass, field
 import gzip
@@ -9,6 +10,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import struct
 from typing import Callable, Iterable, Sequence
 
@@ -31,6 +33,18 @@ _CLONE_MARKERS = (
     "grating_generator",
 )
 _BACKUP_FOLDER_NAMES = frozenset({"backup", "backups", "archive", "archived", "old"})
+_AGENT_NAME = re.compile(
+    r"(?:^|[^a-z0-9])(?:(?:loco|locust|swarm|simulated)[ _-]*)?agents?"
+    r"(?=$|[^a-z]|data|log|positions?|trajector)", re.I,
+)
+
+
+def has_trajectory_columns(columns: Sequence[str]) -> bool:
+    """Some inner-sequence exports have no outer CurrentStep."""
+    names = set(columns)
+    if "CurrentStep" not in names and names.intersection(("stepIndex", "cumulativeStep")):
+        names.add("CurrentStep")
+    return set(CORE_TRAJECTORY_COLUMNS).issubset(names)
 
 
 @dataclass
@@ -82,7 +96,15 @@ def is_virtual_clone_name(name_or_path: str | os.PathLike[str]) -> bool:
     """Identify Unity stimulus clone GameObject logs from filename."""
 
     lname = os.path.basename(str(name_or_path)).lower()
-    return any(marker in lname for marker in _CLONE_MARKERS)
+    return bool(_AGENT_NAME.search(lname)) or any(marker in lname for marker in _CLONE_MARKERS)
+
+
+def is_candidate_csv(path: str) -> bool:
+    """Cheap filename gate shared by browsing, drop manifests and direct loads."""
+    return (str(path).lower().endswith((".csv", ".csv.gz"))
+            and not is_appledouble_name(path)
+            and not is_sidecar_csv_name(path)
+            and not is_virtual_clone_name(path))
 
 
 def is_virtual_clone_vr(value: object) -> bool:
@@ -93,7 +115,7 @@ def is_virtual_clone_vr(value: object) -> bool:
     lval = str(value).strip().lower()
     if not lval:
         return False
-    return any(marker in lval for marker in _CLONE_MARKERS)
+    return bool(_AGENT_NAME.search(lval)) or any(marker in lval for marker in _CLONE_MARKERS)
 
 
 def _gzip_uncompressed_size(path: str, compressed_size: int, sample_raw_len: int) -> int:
@@ -127,10 +149,11 @@ def _inspect_candidate_csv(path: str) -> tuple[str, int]:
         header_bytes = chunk if first_nl < 0 else chunk[:first_nl]
         if b"\x00" in header_bytes:
             return "unsupported", 0
-        text = chunk.decode("utf-8-sig", errors="strict")
+        # A bounded read may stop inside a multibyte label on the last line.
+        text = codecs.getincrementaldecoder("utf-8-sig")().decode(chunk, final=False)
         reader = csv.reader(io.StringIO(text))
         columns = [col.strip() for col in next(reader, [])]
-        if not columns or not set(CORE_TRAJECTORY_COLUMNS).issubset(columns):
+        if not has_trajectory_columns(columns):
             return "unsupported", 0
         first_row = next(reader, None)
         if first_row is not None and "VR" in columns:
@@ -244,7 +267,8 @@ def preflight_csv_files(discovered_files: Sequence[str]) -> SourcePreflight:
     """Filter AppleDouble/sidecar/clone CSVs, deduplicate copies, and disambiguate names."""
 
     clean_discovered = [
-        path for path in discovered_files if not is_appledouble_name(path)
+        path for path in discovered_files
+        if path.lower().endswith((".csv", ".csv.gz")) and not is_appledouble_name(path)
     ]
     result = SourcePreflight(discovered_files=clean_discovered)
     candidates: list[str] = []

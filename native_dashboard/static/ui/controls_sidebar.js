@@ -1,6 +1,6 @@
 import {
   ALL_CATEGORY_KEYS, CATEGORY_LABELS, GROUP_SINGULAR_LABELS, activeCategoryKeys,
-  adaptiveRangeSteps, displayRangeBound, escapeHtml, formatCount,
+  adaptiveRangeSteps, displayRangeBound, escapeHtml, formatBytes, formatCount,
 } from "/static/ui/store.js";
 import {
   DEFAULT_FLIGHT_GAP_FILL_MS, DEFAULT_FLIGHT_MIN_BOUT_MS,
@@ -171,11 +171,12 @@ export function renderDatasetSummary({datasetHeader, visible = null, liveMode, b
 
   const summaryHost = byId("dataset-summary");
   if (summaryHost) {
+    const size = formatBytes(counts.sourceBytes);
     summaryHost.innerHTML = `
       <div><b>${formatCount(rows)}</b><span>visible / ${formatCount(counts.retainedRows)} rows</span></div>
       <div><b>${formatCount(segments)}</b><span>visible / ${formatCount(counts.segments)} segments</span></div>
       <div><b>${formatCount(counts.animals)}</b><span>animals</span></div>
-      <div><b>${liveMode ? "Live" : formatCount(counts.files)}</b><span>${liveMode ? "observation window" : "files"}</span></div>`;
+      <div><b>${liveMode ? "Live" : size || formatCount(counts.files)}</b><span>${liveMode ? "observation window" : size ? `${formatCount(counts.files)} animal CSV${counts.files === 1 ? "" : "s"}` : "files"}</span></div>`;
   }
 
   const provenance = byId("dataset-provenance");
@@ -183,6 +184,7 @@ export function renderDatasetSummary({datasetHeader, visible = null, liveMode, b
     const sourceRows = Number(counts.sourceRows) || Number(counts.retainedRows) || 0;
     const retainPct = sourceRows > 0 ? Math.round((counts.retainedRows / sourceRows) * 100) : 100;
     const parts = [`Retained ${formatCount(counts.retainedRows)} / ${formatCount(sourceRows)} source rows (${retainPct}%)`];
+    if (counts.asyncFiles) parts.unshift(`Asynchronous steps detected in ${formatCount(counts.asyncFiles)} of ${formatCount(counts.files)} files`);
     const workerDtMs = Number.isFinite(Number(visible?.medianDt)) && Number(visible.medianDt) > 0
       ? Number(visible.medianDt) * 1000
       : NaN;
@@ -193,9 +195,10 @@ export function renderDatasetSummary({datasetHeader, visible = null, liveMode, b
 
     const notes = [];
     if (counts.duplicateFilesSkipped) notes.push(`${formatCount(counts.duplicateFilesSkipped)} duplicates skipped`);
-    if (counts.cloneFilesSkipped) notes.push(`${formatCount(counts.cloneFilesSkipped)} clones skipped`);
+    if (counts.cloneFilesSkipped) notes.push(`${formatCount(counts.cloneFilesSkipped)} agents or clones skipped`);
     if (counts.sidecarFilesSkipped) notes.push(`${formatCount(counts.sidecarFilesSkipped)} sidecars skipped`);
-    if (counts.unsupportedFilesSkipped) notes.push(`${formatCount(counts.unsupportedFilesSkipped)} non-trajectory CSVs skipped`);
+    const unsupported = counts.unsupportedFilesSkipped - (counts.sidecarFilesSkipped || 0);
+    if (unsupported > 0) notes.push(`${formatCount(unsupported)} non-trajectory CSVs skipped`);
     if (counts.emptyRigSegments) notes.push(`${formatCount(counts.emptyRigSegments)} empty-rig trials flagged`);
     if (notes.length) parts.push(notes.join(" · "));
 

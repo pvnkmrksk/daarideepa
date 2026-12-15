@@ -55,7 +55,12 @@ Plotly.
   path is the normal fallback when sibling JSON metadata is absent.
 - **A _segment_ is the atomic unit:** `_seg_id = SourceFile + CurrentTrial +
   CurrentStep`, built **after** numeric coercion from the **integer** trial/step.
-  Everything groups/filters by this. Two gotchas, both real bugs: (a) never key on
+  For asynchronous Choice, `_split_inner_sequences` adds a per-outer-segment
+  run number on changes to the rig's recorded inner step or loop. The initial
+  ID stays unchanged and later runs get an `_R<n>` suffix. Keep `_inner_run`
+  through retention and restarted-file remapping. This happens in acquisition
+  order before modal scene labels, sorting, kinematics or drawing.
+  Everything groups/filters by the resulting ID. Two gotchas, both real bugs: (a) never key on
   `(Trial, Step)` alone — different files reuse the numbers; keying on `SourceFile`
   also keeps a crash+restart CSV distinct. (b) The raw trial/step text mixes int
   and float (`"0"` vs `"0.0"`) within one file, so building the id with
@@ -63,7 +68,7 @@ Plotly.
   interleaved after the time-sort and inflated every per-trial count ~5×. Coerce
   first, format as int. (Animal identity — `FlyID@VR` — is a *separate* grouping
   that intentionally merges files.)
-- `TrialIndex` is a derived 1-based per-`SourceFile` ordinal over contiguous
+- `TrialIndex` is a derived 1-based per-`SourceFile` ordinal (per rig for combined exports) over contiguous
   `_seg_id` segments after the load-time sort. The browser-native dashboard
   exposes it as **Replicate order** alongside the raw Trial and Step filters,
   which gives early/late experiment slices one consistent axis whether Trial,
@@ -584,11 +589,10 @@ the reached counts, and the polar all agree. Left ROI ⇔ X<0, right ⇔ X>0.
   animated selections the embedded frames make the figure JSON heavy (~tens of
   MB). Animation auto-uses the tighter `BUDGET_SVG`; still, prefer "Playback off"
   for the biggest datasets or lower "Point budget".
-- **Drag-drop can only resolve folders under searched local roots.** Browsers
-  don't expose absolute paths; `resolve_dropped_folder` searches the working dir,
-  nearby ancestors, and optional `TRAJ_DATA_ROOT`. Data elsewhere -> type/paste a
-  path. Drop handling is scoped to the folder control and plot workspace, and
-  ignores internal drags so active-panel ordering remains reliable.
+- **Dropped paths** are read synchronously in `native_dashboard/static/ui/drop.js`,
+  shared with Dash. If the browser hides the path, `trajectory_dashboard/drop.py`
+  compares relative names and sizes within bounded search roots. Use a mounted
+  path or set `TRAJ_DATA_ROOT` if no unique match can be established.
 - **Two copies of the code** (`Plotting/dashboard.py` and `trajectory-dashboard/
   app.py`) can drift. Decide on one source of truth.
 - **`raw-columns` default** doesn't always stick in the control; `update_plots`

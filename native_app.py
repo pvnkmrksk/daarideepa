@@ -3,6 +3,7 @@
 from __future__ import annotations
 import argparse
 import atexit
+import errno
 import logging
 import sys
 import threading
@@ -65,38 +66,41 @@ def main():
         raise SystemExit(str(error))
     atexit.register(app.extensions["matrex_live"].close)
     host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
-    url = f"http://{host}:{args.port}/" + (
+    frozen = getattr(sys, "frozen", False)
+    auto_open = (args.open_browser or frozen) and not args.no_browser
+    server = None
+    port = args.port
+    if not args.debug:
+        try:
+            from waitress import create_server
+        except ImportError:
+            logging.warning("Waitress unavailable, starting Flask's threaded server.")
+        else:
+            try:
+                server = create_server(app, host=args.host, port=port, threads=12)
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE or not auto_open or args.host != "127.0.0.1":
+                    raise
+                # A second desktop launch must never open another service's page.
+                server = create_server(app, host=args.host, port=0, threads=12)
+                port = server.effective_port
+    url = f"http://{host}:{port}/" + (
         "live/" if args.live_only or args.telemetry else ""
     )
     print("daarideepa — " + url, flush=True)
-    if (args.open_browser or getattr(sys, "frozen", False)) and not args.no_browser:
+    if server is not None and frozen and sys.platform == "darwin":
+        from native_dashboard.macos import run_dashboard
+
+        run_dashboard(server, url, auto_open)
+        return
+    if auto_open:
         timer = threading.Timer(1.0, lambda: webbrowser.open(url))
         timer.daemon = True
         timer.start()
-    if args.debug:
-        app.run(
-            host=args.host,
-            port=args.port,
-            debug=True,
-            threaded=True,
-            use_reloader=False,
-        )
+    if server is not None:
+        server.run()
     else:
-        try:
-            from waitress import serve
-        except ImportError:
-            logging.warning(
-                "waitress is not installed; falling back to Flask's threaded server."
-            )
-            app.run(
-                host=args.host,
-                port=args.port,
-                debug=False,
-                threaded=True,
-                use_reloader=False,
-            )
-        else:
-            serve(app, host=args.host, port=args.port, threads=12)
+        app.run(host=args.host, port=port, debug=args.debug, threaded=True, use_reloader=False)
 
 
 if __name__ == "__main__":

@@ -6,13 +6,14 @@ import {mountLiveControls} from "/static/live.js";
 import {
   ALL_CATEGORY_KEYS, GROUP_SINGULAR_LABELS, activeCategoryKeys, adaptiveRangeSteps,
   createUiStore, displayRangeBound, escapeHtml, extractSegmentCatalog, formatCount,
-  formatP, formatResultantR, parseBinaryPayload,
+  formatBytes, formatP, formatResultantR, parseBinaryPayload,
 } from "/static/ui/store.js";
 import {
   DEFAULT_FLIGHT_GAP_FILL_MS, DEFAULT_FLIGHT_MIN_BOUT_MS, RANGE_IDS,
   applyFlightStateControls, buildViewRecipe, collectAnalysisState, downloadBlob,
   normalizeFlightSampleMode, persistUrlState, restoreStateFromUrl,
 } from "/static/ui/url_recipe.js";
+import {collectDroppedItems, collectPickedFiles, droppedPath} from "/static/ui/drop.js";
 import {mountSourceBrowser} from "/static/ui/source_browser.js";
 import {mountCommandPalette} from "/static/ui/command_palette.js";
 import {installInlineDocs} from "/static/ui/inline_docs.js";
@@ -148,16 +149,11 @@ function setStatus(kind, title, detail) {
 }
 
 function setLoadProgress(value = null) {
-  const progress = byId("load-progress");
-  const toastProgress = byId("toast-progress");
-  const numeric = value != null ? Math.max(0, Math.min(100, Number(value) || 0)) : null;
-  if (progress) {
-    progress.hidden = numeric == null;
-    if (numeric != null) progress.value = numeric;
-  }
-  if (toastProgress) {
-    toastProgress.hidden = numeric == null;
-    if (numeric != null) toastProgress.value = numeric;
+  for (const progress of [byId("load-progress"), byId("toast-progress")]) {
+    if (!progress) continue;
+    progress.hidden = value == null;
+    if (value === "pending") progress.removeAttribute("value");
+    else if (value != null) progress.value = value;
   }
 }
 
@@ -1835,35 +1831,52 @@ async function loadDatasetFromRequest({requestFactory, sourceValue = "", restore
 
   setStatus(
     "working",
-    workingTitle || "Loading and preprocessing",
-    workingDetail || "Python is applying the trusted loader once, then packaging typed browser columns.",
+    workingTitle || "Finding animal recordings…",
+    workingDetail || "Checking CSV headers and excluding agent logs and duplicates.",
   );
-  setLoadProgress(6);
-  const progressTimer = setInterval(() => {
-    const progress = byId("load-progress");
-    if (!progress || progress.hidden) return;
-    progress.value = Math.min(72, progress.value + Math.max(0.25, (76 - progress.value) * 0.02));
-  }, 180);
+  setLoadProgress("pending");
+  const loadId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+  const signal = loadController.signal;
+  let reading = true;
+  let polling = false;
+  const progressTimer = setInterval(async () => {
+    if (polling || !reading || epoch !== loadEpoch) return;
+    polling = true;
+    try {
+      const response = await fetch(`/api/load-progress?id=${loadId}`, {signal});
+      const p = await response.json();
+      if (!p.total || !reading || epoch !== loadEpoch) return;
+      const complete = p.done === p.total;
+      const title = complete ? "Building views" : "Loading animal recordings";
+      setStatus("working", `${title} · ${formatBytes(p.totalBytes)}`,
+        `${formatCount(p.done)} of ${formatCount(p.total)} CSVs processed · ${formatBytes(p.completedBytes) || "0 B"} complete`);
+      setLoadProgress(p.done && !complete ? 100 * p.completedBytes / p.totalBytes : "pending");
+    } catch (_) {
+      // The load request owns error reporting.
+    } finally {
+      polling = false;
+    }
+  }, 400);
 
   byId("load-button").disabled = true;
   applyButton.disabled = true;
   byId("export-button").disabled = true;
 
   try {
-    const response = await requestFactory(loadController.signal);
+    const response = await requestFactory(signal, loadId);
+    reading = false;
     if (epoch !== loadEpoch) return;
     if (!response.ok) {
       const errBody = await response.json().catch(() => ({error: `HTTP ${response.status}`}));
       throw new Error(errBody.error || `Load failed with HTTP ${response.status}`);
     }
-    setLoadProgress(78);
-    const resolvedSource = response.headers.get("X-Resolved-Source") || sourceValue;
+    setLoadProgress("pending");
     const buffer = await response.arrayBuffer();
     if (epoch !== loadEpoch) return;
-    setLoadProgress(92);
 
     // Parse header and extract compact main-thread segment catalog BEFORE touching existing worker!
     const parsed = parseBinaryPayload(buffer);
+    const resolvedSource = response.headers.get("X-Resolved-Source") || parsed.header.pattern || sourceValue;
     const nextCatalog = extractSegmentCatalog(parsed.header, buffer, parsed.bodyOffset);
 
     // Commit atomic swap now that the new payload is 100% verified
@@ -1925,7 +1938,7 @@ async function loadDatasetFromRequest({requestFactory, sourceValue = "", restore
     const sourceTag = response.headers.get("X-Source-Label");
     setStatus(
       "working",
-      "Data loaded",
+      `Data loaded · ${formatBytes(datasetHeader.counts.sourceBytes)}`,
       `${formatCount(datasetHeader.counts.retainedRows)} retained rows from ${formatCount(datasetHeader.counts.files)} files${sourceTag ? ` (${sourceTag})` : ""} transferred once. Building local views.`,
     );
   } catch (error) {
@@ -1934,6 +1947,7 @@ async function loadDatasetFromRequest({requestFactory, sourceValue = "", restore
       setStatus("error", "Could not load data", error.message);
     }
   } finally {
+    reading = false;
     clearInterval(progressTimer);
     if (epoch === loadEpoch) {
       loadingDataset = false;
@@ -1961,9 +1975,9 @@ async function loadDataset(source) {
   await loadDatasetFromRequest({
     sourceValue: source,
     restoreUrl,
-    requestFactory: signal => fetch("/api/load", {
+    requestFactory: (signal, loadId) => fetch("/api/load", {
       method: "POST",
-      headers: {"Content-Type": "application/json"},
+      headers: {"Content-Type": "application/json", "X-Load-Id": loadId},
       body: JSON.stringify({source}),
       signal,
     }),
@@ -1984,10 +1998,11 @@ async function loadDroppedFiles(items, folderLabel = "dropped-data") {
   await loadDatasetFromRequest({
     sourceValue: folderLabel,
     restoreUrl: false,
-    workingTitle: `Loading ${folderLabel || "dropped files"}`,
+    workingTitle: `Uploading ${formatBytes(items.reduce((sum, item) => sum + item.size, 0))}`,
     workingDetail: `Uploading ${formatCount(csvCount)} CSV file${csvCount === 1 ? "" : "s"}${jsonCount ? ` and ${formatCount(jsonCount)} config JSON${jsonCount === 1 ? "" : "s"}` : ""} to the local server.`,
-    requestFactory: signal => fetch("/api/load-files", {
+    requestFactory: (signal, loadId) => fetch("/api/load-files", {
       method: "POST",
+      headers: {"X-Load-Id": loadId},
       body: form,
       signal,
     }),
@@ -3937,57 +3952,16 @@ for (const control of document.querySelectorAll("[data-scope]")) {
 }
 
 // Drag-and-drop & folder/file picker ingest
-const DROP_SUPPORTED_RE = /\.(?:csv(?:\.gz)?|json)$/i;
 const DROP_CSV_RE = /\.csv(?:\.gz)?$/i;
 
-async function readDroppedEntry(entry, prefix, items) {
-  if (entry.isFile) {
-    if (DROP_SUPPORTED_RE.test(entry.name)) {
-      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
-      items.push({path: `${prefix}${entry.name}`, size: file.size, file});
-    }
-    return;
-  }
-  if (!entry.isDirectory) return;
-  const reader = entry.createReader();
-  while (true) {
-    const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
-    if (!batch.length) break;
-    for (const child of batch) await readDroppedEntry(child, `${prefix}${entry.name}/`, items);
-  }
-}
-
-async function collectDroppedItems(transfer) {
-  const items = [];
-  const entries = [...(transfer.items || [])].map(item => item.webkitGetAsEntry?.()).filter(Boolean);
-  if (entries.length) {
-    for (const entry of entries) await readDroppedEntry(entry, "", items);
-  } else {
-    for (const file of transfer.files || []) {
-      const path = (file.webkitRelativePath || file.name || "").replace(/\\/g, "/");
-      if (DROP_SUPPORTED_RE.test(path)) items.push({path, size: file.size, file});
-    }
-  }
-  return items;
-}
-
-function collectPickedFiles(fileList) {
-  const items = [];
-  for (const file of fileList || []) {
-    const path = (file.webkitRelativePath || file.name || "").replace(/\\/g, "/");
-    if (DROP_SUPPORTED_RE.test(path)) items.push({path, size: file.size, file});
-  }
-  return items;
-}
-
-async function handleFileCollection(items, fallbackLabel = "dropped-data") {
+async function handleFileCollection(items, fallbackLabel = "dropped-data", pathOnly = false) {
   const csvItems = items.filter(item => DROP_CSV_RE.test(item.path));
-  if (!csvItems.length) throw new Error("No .csv or .csv.gz files were found in that selection.");
+  if (!csvItems.length) throw new Error("No animal CSVs found. Select a recording folder, .csv or .csv.gz file.");
   const firstParts = csvItems[0].path.split("/");
   const singleFolder = firstParts.length > 1 && csvItems.every(item => item.path.split("/")[0] === firstParts[0]);
   const folder = singleFolder ? firstParts[0] : "";
-  if (singleFolder) {
-    setStatus("working", "Locating dropped folder", `${formatCount(csvItems.length)} CSV files detected; checking local path.`);
+  if (singleFolder || (pathOnly && csvItems.length === 1)) {
+    setStatus("working", "Locating dropped source", `${formatCount(csvItems.length)} CSV files · ${formatBytes(csvItems.reduce((sum, item) => sum + item.size, 0))}`);
     try {
       const response = await fetch("/api/resolve-drop", {
         method: "POST",
@@ -4006,6 +3980,9 @@ async function handleFileCollection(items, fallbackLabel = "dropped-data") {
       /* fall through to direct file ingest */
     }
   }
+  if (pathOnly) {
+    throw new Error("The browser hid the path. Paste the mounted path in Source, browse to it, or use the upload picker.");
+  }
   const label = folder || (csvItems.length === 1 ? csvItems[0].path.replace(/\.csv(?:\.gz)?$/i, "") : fallbackLabel);
   await loadDroppedFiles(items, label);
 }
@@ -4016,7 +3993,7 @@ byId("folder-picker")?.addEventListener("change", async event => {
   const input = event.target;
   try {
     const items = collectPickedFiles(input.files);
-    if (items.length) await handleFileCollection(items, "selected-folder");
+    if (input.files.length) await handleFileCollection(items, "selected-folder");
   } catch (error) {
     sourceBrowser?.showSourceError(error.message);
     setStatus("error", "Could not load the selected folder", error.message);
@@ -4028,7 +4005,7 @@ byId("files-picker")?.addEventListener("change", async event => {
   const input = event.target;
   try {
     const items = collectPickedFiles(input.files);
-    if (items.length) await handleFileCollection(items, "selected-csvs");
+    if (input.files.length) await handleFileCollection(items, "selected-csvs");
   } catch (error) {
     sourceBrowser?.showSourceError(error.message);
     setStatus("error", "Could not load the selected files", error.message);
@@ -4038,10 +4015,13 @@ byId("files-picker")?.addEventListener("change", async event => {
 });
 
 let dragDepth = 0;
+let internalDrag = false;
+window.addEventListener("dragstart", () => { internalDrag = true; }, true);
+window.addEventListener("dragend", () => { internalDrag = false; }, true);
 const dropOverlay = byId("drop-overlay");
 function isExternalFileDrag(event) {
   const types = [...(event.dataTransfer?.types || [])];
-  return types.includes("Files") || types.includes("text/uri-list");
+  return !internalDrag && (types.includes("Files") || types.includes("text/uri-list") || types.includes("text/plain"));
 }
 window.addEventListener("dragenter", event => {
   if (liveMode || !isExternalFileDrag(event)) return;
@@ -4068,21 +4048,18 @@ window.addEventListener("drop", async event => {
   dropOverlay.hidden = true;
   byId("source-popover").open = false;
   try {
+    const path = droppedPath(event.dataTransfer);
+    if (path) {
+      sourceInput.value = path;
+      await loadDataset(path);
+      return;
+    }
+    if (!event.dataTransfer.files.length && ![...event.dataTransfer.items].some(item => item.kind === "file")) {
+      throw new Error("Drop a mounted folder path or an animal CSV.");
+    }
+    setStatus("working", "Checking dropped files…", "Looking for animal CSVs on this computer.");
     const items = await collectDroppedItems(event.dataTransfer);
-    if (items.length) {
-      await handleFileCollection(items, "dropped-files");
-      return;
-    }
-    const uriList = (event.dataTransfer?.getData("text/uri-list") || "")
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .find(line => line && !line.startsWith("#"));
-    if (uriList && uriList.toLowerCase().startsWith("file://")) {
-      sourceInput.value = uriList;
-      await loadDataset(uriList);
-      return;
-    }
-    throw new Error("No .csv or .csv.gz files were found in that drop.");
+    await handleFileCollection(items, "dropped-files", true);
   } catch (error) {
     sourceBrowser?.showSourceError(error.message);
     setStatus("error", "Could not load the dropped data", error.message);

@@ -1162,18 +1162,17 @@ def register_callbacks(context):
         prevent_initial_call=True,
     )
     def on_folder_drop(data, clicks):
-        if not data or not data.get("files"):
+        if not data or not (data.get("path") or data.get("files")):
             return no_update, no_update, "Drop a folder that contains trajectory CSVs."
-        pat = resolve_dropped_folder(data.get("folder", ""), data.get("files", []))
+        pat = (td_io._normalize_source_pattern(data["path"]) if data.get("path")
+               else resolve_dropped_folder(data.get("folder", ""), data.get("files", [])))
         if not pat:
             return (no_update, no_update,
                     f"Could not locate '{data.get('folder','')}' on disk. Enter the folder path instead.")
-        workers = min(LOAD_WORKERS, max(1, int(data.get("n") or 1)))
         return (
             pat,
             (clicks or 0) + 1,
-            f"Data source resolved: {pat} · starting {workers} parallel "
-            f"worker{'s' if workers != 1 else ''}…",
+            f"Checking animal CSVs in {pat}…",
         )
     
     
@@ -1606,8 +1605,9 @@ def register_callbacks(context):
         n_segs = df["_seg_id"].nunique()
         raw_rows = int(df.attrs.get("_raw_rows", len(df)))
         retained_pct = 100.0 * len(df) / max(raw_rows, 1)
+        mode = " · asynchronous steps" if "_inner_run" in df else ""
         status = (
-            f"Ready — {n_files} files | {len(df):,}/{raw_rows:,} rows retained "
+            f"Ready — {_source_size(df.attrs.get('_source_bytes', 0))} · {n_files} files{mode} | {len(df):,}/{raw_rows:,} rows retained "
             f"({retained_pct:.1f}%) | {n_segs} segments | {elapsed:.1f}s"
         )
         LOGGER.info(
@@ -1633,7 +1633,7 @@ def register_callbacks(context):
     
         num_cols = sorted([c for c in df.columns
                            if df[c].dtype in (np.float64, np.int64, np.float32, np.int32)
-                           and c not in ("CurrentTrial", "CurrentStep")])
+                           and c not in ("CurrentTrial", "CurrentStep", "_inner_run")])
         col_opts = [{"label": c, "value": c} for c in num_cols]
     
         meta_parts = []

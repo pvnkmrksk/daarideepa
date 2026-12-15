@@ -18,7 +18,11 @@ def test_four_platform_hub_and_checksums(tmp_path):
     downloads.mkdir()
     for platform, (_, _, launcher) in builder.PLATFORMS.items():
         with zipfile.ZipFile(downloads / f"DaariDeepa-{platform}.zip", "w") as package:
-            package.writestr("DaariDeepa/" + launcher, "synthetic packaging fixture")
+            if platform.startswith("macos-"):
+                package.writestr("DaariDeepa.app/Contents/Info.plist", "fixture")
+                package.writestr("DaariDeepa.app/Contents/MacOS/DaariDeepa", "fixture")
+            else:
+                package.writestr("DaariDeepa/" + launcher, "synthetic packaging fixture")
     output = tmp_path / "site"
     builder.build(downloads, output, "0123456789abcdef" * 2 + "01234567")
     page = (output / "index.html").read_text()

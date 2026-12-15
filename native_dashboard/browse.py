@@ -9,11 +9,7 @@ import threading
 import time
 from typing import Any
 
-from trajectory_dashboard.ingest import (
-    is_appledouble_name,
-    is_sidecar_csv_name,
-    is_virtual_clone_name,
-)
+from trajectory_dashboard.ingest import is_appledouble_name, is_candidate_csv
 from trajectory_dashboard.io import _normalize_source_pattern
 
 
@@ -74,10 +70,12 @@ def discover_search_roots(*, include_volumes: bool = True) -> list[dict[str, str
             pass
 
     cwd = os.path.abspath(os.getcwd())
-    candidates.append(("Workspace", cwd))
+    # Finder launches an app with "/" as its working directory.
     parent = os.path.dirname(cwd)
-    if parent and parent != cwd:
-        candidates.append((Path(parent).name or parent, parent))
+    if cwd != parent:
+        candidates.append(("Workspace", cwd))
+        if os.path.dirname(parent) != parent:
+            candidates.append((Path(parent).name or parent, parent))
     home = str(Path.home())
     if os.path.isdir(home):
         candidates.append(("Home", home))
@@ -106,7 +104,12 @@ def drop_search_roots() -> list[str]:
     configured = os.environ.get("TRAJ_DATA_ROOT", "").strip()
     if configured:
         ordered.append(os.path.abspath(os.path.expanduser(configured)))
-    ordered.extend([cwd, os.path.dirname(cwd), os.path.dirname(os.path.dirname(cwd))])
+    if cwd == os.path.dirname(cwd):
+        ordered.append(str(Path.home()))
+    else:
+        for directory in (cwd, os.path.dirname(cwd), os.path.dirname(os.path.dirname(cwd))):
+            if directory != os.path.dirname(directory):
+                ordered.append(directory)
     if os.path.isdir(DEFAULT_EXPERIMENT_VOLUME):
         ordered.append(DEFAULT_EXPERIMENT_VOLUME)
     if os.path.isdir("/Volumes"):
@@ -145,15 +148,6 @@ def _infer_rig_hint(path_text: str, sample_names: list[str]) -> str:
     return ""
 
 
-def _is_trajectory_csv_filename(name: str) -> bool:
-    lname = name.lower()
-    if not lname.endswith((".csv", ".csv.gz")):
-        return False
-    if is_appledouble_name(name) or is_sidecar_csv_name(name) or is_virtual_clone_name(name):
-        return False
-    return True
-
-
 def _quick_dir_summary(dirpath: str, *, deadline: float | None = None, max_subdirs: int = 48) -> dict[str, Any]:
     """Bounded shallow scan (<15 ms) returning CSV/JSON counts, byte size, and rigHint."""
 
@@ -190,7 +184,7 @@ def _quick_dir_summary(dirpath: str, *, deadline: float | None = None, max_subdi
                         if len(sample_names) < 16:
                             sample_names.append(name)
                     elif entry.is_file(follow_symlinks=False):
-                        if _is_trajectory_csv_filename(name):
+                        if is_candidate_csv(name):
                             csv_count += 1
                             try:
                                 size_bytes += entry.stat(follow_symlinks=False).st_size
@@ -221,7 +215,7 @@ def _quick_dir_summary(dirpath: str, *, deadline: float | None = None, max_subdi
                         if sname.startswith(".") or is_appledouble_name(sname) or sname in _BROWSE_PRUNE:
                             continue
                         if s_entry.is_file(follow_symlinks=False):
-                            if _is_trajectory_csv_filename(sname):
+                            if is_candidate_csv(sname):
                                 csv_count += 1
                                 try:
                                     size_bytes += s_entry.stat(follow_symlinks=False).st_size
@@ -248,7 +242,7 @@ def _quick_dir_summary(dirpath: str, *, deadline: float | None = None, max_subdi
                             gname = g_entry.name
                             if gname.startswith(".") or is_appledouble_name(gname):
                                 continue
-                            if g_entry.is_file(follow_symlinks=False) and _is_trajectory_csv_filename(gname):
+                            if g_entry.is_file(follow_symlinks=False) and is_candidate_csv(gname):
                                 csv_count += 1
                                 try:
                                     size_bytes += g_entry.stat(follow_symlinks=False).st_size
@@ -316,7 +310,7 @@ def browse_directory(raw_path: str | None = None, *, demo_dir: Path | None = Non
                 try:
                     if entry.is_dir(follow_symlinks=False):
                         dir_entries.append(entry)
-                    elif entry.is_file(follow_symlinks=False) and _is_trajectory_csv_filename(name):
+                    elif entry.is_file(follow_symlinks=False) and is_candidate_csv(name):
                         file_entries.append(entry)
                 except OSError:
                     continue

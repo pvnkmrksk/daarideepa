@@ -2,19 +2,31 @@
 
 1. Download the ZIP for your operating system from [the latest release](https://github.com/pvnkmrksk/daarideepa/releases/latest).
 2. Extract the whole archive to a local folder. Keep the application, launcher and runtime together.
-3. Open the launcher below. The browser opens at **http://127.0.0.1:8060/**. Leave the terminal window open while you use the dashboard. Close it or press Ctrl+C to stop the server.
+3. Open the launcher below. The dashboard opens in your browser at **http://127.0.0.1:8060/** by default.
 4. Choose **Source → Load sample**, or enter a path to your own MATREX CSV file or folder.
 
 | Release asset | Open after extracting |
 | --- | --- |
 | `daarideepa-windows-x64.zip` | `DaariDeepa.exe` |
-| `daarideepa-macos-arm64.zip` | `OpenDashboard.command` |
-| `daarideepa-macos-x64.zip` | `OpenDashboard.command` |
+| `daarideepa-macos-arm64.zip` | `DaariDeepa.app` |
+| `daarideepa-macos-x64.zip` | `DaariDeepa.app` |
 | `daarideepa-linux-x64.zip` | Run `./OpenDashboard.sh` from the extracted folder |
 
-The ZIP contains Python and all browser assets. You need a current desktop browser with WebGL2 enabled. The packages are unsigned. If your operating system prompts you when launching, confirm that the archive came from the release page and compare its SHA-256 with `SHA256SUMS.txt`. On macOS, use **System Settings → Privacy & Security → Open Anyway** for the downloaded launcher if macOS blocks the first attempt. If the shell launcher lost its execute permission during extraction, run it with `sh OpenDashboard.sh` on Linux or `sh OpenDashboard.command` on macOS.
+The ZIP includes Python and all dashboard assets. Use a current desktop browser with WebGL2 enabled. Download from the release page and verify the archive against `SHA256SUMS.txt` before approving a security prompt.
 
-If the browser does not open, enter the printed URL manually. If port 8060 is already in use, close the other instance or add `--port 8061` when launching from a terminal. Use `--help` for the complete command-line list.
+### First launch on macOS
+
+Use Finder to extract the ZIP, move **DaariDeepa.app** to Applications, then double-click it. The app is ad hoc signed and has no Apple notarization. If macOS blocks an unverified developer and you trust this download, follow [Apple’s first-open instructions](https://support.apple.com/en-us/102445). After the first attempt, open **System Settings → Privacy & Security**, select **Open Anyway** for DaariDeepa and confirm. If macOS reports damage or malware, stop and check the download.
+
+The app opens your browser and stays in the Dock. Click its Dock icon to reopen a closed tab. Choose **Quit DaariDeepa** from the app menu or Dock to stop the server. No Terminal window is needed.
+
+### Windows and Linux
+
+Keep the terminal window open during use. Press Ctrl+C or close it to stop. If the browser does not open, enter the printed URL manually. On Linux, extract with `unzip` to preserve executable permissions and runtime links.
+
+### Command line
+
+When a desktop launch finds port 8060 busy, it opens a free local port instead. To choose a port, pass `--port 8061`. Use `--help` for the full option list. On macOS, the executable is `DaariDeepa.app/Contents/MacOS/DaariDeepa`.
 
 ## Install from source
 

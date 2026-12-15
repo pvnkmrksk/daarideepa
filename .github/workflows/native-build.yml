@@ -2,6 +2,7 @@ name: Standalone dashboard builds
 on:
   workflow_dispatch:
   push:
+    branches: ['**']
     paths:
       - 'native_app.py'
       - 'native_dashboard/**'
@@ -27,6 +28,7 @@ jobs:
           node-version: '22'
       - run: python -m pip install -r requirements.txt pytest
       - run: python -m pytest tests -q
+      - run: node --experimental-vm-modules --test tests/*.cjs
   build:
     strategy:
       fail-fast: false
@@ -48,18 +50,8 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements-native.txt 'pyinstaller>=6,<7'
       - run: python tools/build_native.py
-      - name: Check packaged command
-        run: dist/DaariDeepa/DaariDeepa --help
-        if: runner.os != 'Windows'
-      - name: Check packaged Windows command
-        run: dist/DaariDeepa/DaariDeepa.exe --help
-        if: runner.os == 'Windows'
-      - name: Exercise packaged HTTP, SSE and ZeroMQ
-        run: python tools/smoke_native.py dist/DaariDeepa/DaariDeepa
-        if: runner.os != 'Windows'
-      - name: Exercise packaged Windows HTTP, SSE and ZeroMQ
-        run: python tools/smoke_native.py dist/DaariDeepa/DaariDeepa.exe
-        if: runner.os == 'Windows'
+      - name: Extract release and check launcher, recordings, HTTP, SSE and ZeroMQ
+        run: python tools/smoke_archive.py dist/DaariDeepa-${{ matrix.platform }}.zip
       - uses: actions/upload-artifact@v4
         with:
           name: DaariDeepa-${{ matrix.platform }}

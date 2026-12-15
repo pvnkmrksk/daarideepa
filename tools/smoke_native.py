@@ -126,6 +126,7 @@ try:
         "/static/charts/roi.js",
         "/static/charts/histogram.js",
         "/static/ui/store.js",
+        "/static/ui/drop.js",
         "/static/ui/url_recipe.js",
         "/static/ui/source_browser.js",
         "/static/ui/command_palette.js",
@@ -147,7 +148,7 @@ try:
     with urlopen(base + "/api/live/stream", timeout=5) as response:
         assert response.readline() == b"event: snapshot\n"
         assert b"packaged-smoke" in response.readline()
-    with tempfile.TemporaryDirectory(prefix="daari-native-analysis-") as folder:
+    with tempfile.TemporaryDirectory(prefix="Monty #1 ") as folder:
         sample = Path(folder) / "sample_VR1_.csv"
         with sample.open("w", newline="") as handle:
             writer = csv.writer(handle)
@@ -159,13 +160,16 @@ try:
                     "GameObjectPosX",
                     "GameObjectPosZ",
                     "AnimalID",
+                    "cumulativeStep",
                 ]
             )
-            writer.writerow(["2026-10-25T12:00:00", 0, 0, 0, 0, "animal-7"])
-            writer.writerow(["2026-10-25T12:00:02", 0, 0, 2, 0, "animal-7"])
+            for second, x, step in [(0, 0, 0), (2, 2, 0), (3, 100, 1), (5, 102, 1)]:
+                writer.writerow([f"2026-10-25T12:00:0{second}", 0, 0, x, 0, "animal-7", step])
+        (Path(folder) / "LocoAgent_001.csv").write_bytes(sample.read_bytes())
+        (Path(folder) / "raw.jsonl").write_text("{}")
         request = Request(
             base + "/api/load",
-            data=json.dumps({"source": folder}).encode(),
+            data=json.dumps({"source": Path(folder).as_uri()}).encode(),
             headers={"Content-Type": "application/json"},
         )
         with urlopen(request, timeout=15) as response:
@@ -173,7 +177,10 @@ try:
         length = struct.unpack_from("<I", payload, 0)[0]
         header = json.loads(payload[4 : 4 + length])
         assert header["counts"]["files"] == 1
-        assert header["counts"]["retainedRows"] == 2
+        assert header["counts"]["sourceBytes"] == sample.stat().st_size
+        assert header["counts"]["retainedRows"] == 4
+        assert header["counts"]["asyncFiles"] == 1
+        assert header["counts"]["segments"] == 2
         assert header["playbackMax"] == 2.0, (
             "Recorded duration must remain seconds, not a changed datetime integer unit"
         )

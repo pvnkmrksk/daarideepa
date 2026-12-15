@@ -13,7 +13,6 @@ import argparse
 import base64
 import copy
 import concurrent.futures
-import glob
 import json
 import logging
 import math
@@ -36,6 +35,7 @@ from plotly.subplots import make_subplots
 from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 from flask import request, send_file
 
+from trajectory_dashboard.drop import resolve_drop
 from trajectory_dashboard import grouping as td_grouping
 from trajectory_dashboard import io as td_io
 from trajectory_dashboard import ui_contract as td_ui
@@ -193,18 +193,7 @@ def humanise_config(raw: str) -> str:
 # Data helpers
 # ---------------------------------------------------------------------------
 
-def find_csv_files(pattern: str) -> list[str]:
-    if os.path.isfile(pattern):
-        return [pattern]
-    if os.path.isdir(pattern):
-        found = sorted(glob.glob(os.path.join(pattern, "*_VR*_.csv")))
-        if not found:
-            found = sorted(glob.glob(os.path.join(pattern, "*.csv")))
-        return found
-    found = sorted(glob.glob(pattern, recursive=True))
-    if not found and not pattern.endswith(".csv"):
-        found = sorted(glob.glob(pattern + ".csv", recursive=True))
-    return [f for f in found if f.endswith(".csv") and os.path.isfile(f)]
+find_csv_files = td_io.find_csv_files
 
 
 def _find_sequence_config(csv_dir, csv_basename):
@@ -8053,6 +8042,11 @@ app.index_string = app.index_string.replace(
 )
 
 
+@app.server.get("/trajectory-drop.js")
+def _serve_drop_module():
+    return send_file(LOGO_FILE.parent / "ui" / "drop.js", mimetype="text/javascript")
+
+
 @app.server.get("/daarideepa-icon.png")
 def _daarideepa_icon():
     return send_file(LOGO_FILE)
@@ -8219,10 +8213,6 @@ def _progress_arm(kind: str, message: str) -> None:
         _progress_begin(kind, ["Queued"], message)
 
 
-_DROP_PRUNE = {".git", "node_modules", ".venv", "venv", "__pycache__",
-               ".next", "dist", "build", ".cache", "Library", ".Trash"}
-
-
 def _search_roots() -> list[str]:
     """Sensible places a dropped data folder might live: the working dir and a
     couple of ancestors (data usually sits in a sibling ``Data/`` tree, not under
@@ -8241,55 +8231,7 @@ def _search_roots() -> list[str]:
 
 
 def resolve_dropped_folder(folder: str, files: list[str]) -> str | None:
-    """
-    Turn a dropped folder (top name + relative CSV paths) into a glob pattern by
-    locating that folder on disk. Browsers never expose the absolute path, so we
-    search the working dir *and nearby ancestors* (a bounded, pruned walk that
-    stops at the first confirmed match) — data commonly lives in a sibling
-    ``Data/`` tree, not under the app directory, which is why a cwd-only search
-    used to fail with "couldn't locate '<folder>' on disk".
-    """
-    files = [f for f in (files or []) if f.lower().endswith(".csv")]
-    if not files:
-        return None
-    names = [f.rsplit("/", 1)[-1] for f in files]
-    star = "*_VR*.csv" if any("_VR" in n for n in names) else "*.csv"
-    sample_sub = files[0].split("/", 1)[1] if "/" in files[0] else None
-
-    def _match(dirpath: str) -> bool:
-        if folder and os.path.basename(dirpath) != folder:
-            return False
-        if sample_sub is not None:
-            return os.path.exists(os.path.join(dirpath, sample_sub))
-        # No sub-path (flat folder): confirm it actually holds one of the CSVs.
-        return os.path.exists(os.path.join(dirpath, names[0]))
-
-    base = None
-    visited = 0
-    for root in _search_roots():
-        base_depth = root.rstrip(os.sep).count(os.sep)
-        for dirpath, dirnames, _ in os.walk(root):
-            visited += 1
-            if visited > 120_000:                 # hard cap so a miss can't hang
-                break
-            if dirpath.count(os.sep) - base_depth >= 8:
-                dirnames[:] = []                   # depth-limit the descent
-                continue
-            dirnames[:] = [d for d in dirnames
-                           if not d.startswith(".") and d not in _DROP_PRUNE]
-            if _match(dirpath):
-                base = dirpath
-                break
-        if base:
-            break
-    if not base:
-        return None
-
-    pat = os.path.join(base, "**", star)
-    if not glob.glob(pat, recursive=True):
-        pat = os.path.join(base, "**", "*.csv")
-    cwd = os.getcwd()
-    return os.path.relpath(pat, cwd) if pat.startswith(cwd + os.sep) else pat
+    return resolve_drop(folder, files, _search_roots())
 
 
 def _pattern_key(pattern):
@@ -8372,6 +8314,13 @@ def _retain_loaded_file(frame: pd.DataFrame, quota: int | None,
     return work
 
 
+def _source_size(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.1f} {unit}"
+        n /= 1024
+
+
 def _load_data_locked(pattern):
     started = time.perf_counter()
     pkey = _pattern_key(pattern)
@@ -8409,6 +8358,8 @@ def _load_data_locked(pattern):
         ["Detect files", "Load + preprocess", "Combine retained rows", "Index + cache"],
         "Detecting trajectory files…",
     )
+    preflight = td_io.preflight_csv_files(files)
+    files = preflight.compatible_files
     _progress_stage(
         op_id, 0, done=1, total=1,
         message=f"Detected {len(files):,} trajectory files.",
@@ -8420,7 +8371,7 @@ def _load_data_locked(pattern):
 
     LOGGER.info("data.load_start files=%d source=%r", len(files), pkey)
 
-    total_bytes = sum(max(1, int(sig[2] or 1)) for sig in key[1])
+    total_bytes = sum(os.path.getsize(path) for path in files)
     dfs, stat_parts, metas, seen = [], [], [], set()
     raw_rows = 0
     retained_rows = 0
@@ -8428,7 +8379,7 @@ def _load_data_locked(pattern):
     _progress_stage(
         op_id, 1, done=0, total=len(files),
         message=(
-            f"Loading {len(files):,} files with {workers} parallel "
+            f"Loading {_source_size(total_bytes)} · {len(files):,} files with {workers} parallel "
             f"worker{'s' if workers != 1 else ''}…"
         ),
     )
@@ -8436,7 +8387,7 @@ def _load_data_locked(pattern):
     def _load_one(index_and_file):
         i, f = index_and_file
         file_started = time.perf_counter()
-        d = td_io.load_csv_fast(f)
+        d = td_io.load_csv_fast(f, source_key=preflight.source_keys.get(f))
         if d is None:
             return i, f, None, None, 0, 0, 0, (
                 time.perf_counter() - file_started)
@@ -8476,8 +8427,8 @@ def _load_data_locked(pattern):
             _progress_stage(
                 op_id, 1, done=completed, total=len(files),
                 message=(
-                    f"Preprocessed {completed:,}/{len(files):,} files in "
-                    f"parallel — {retained_rows:,}/{raw_rows:,} rows retained."
+                    f"{_source_size(total_bytes)} · {completed:,}/{len(files):,} CSVs processed "
+                    f"· {retained_rows:,}/{raw_rows:,} rows retained."
                 ),
             )
 
@@ -8510,7 +8461,7 @@ def _load_data_locked(pattern):
     seg_id_map = dict(zip(old_ids, new_ids))
     # Per-file loading repairs repeated segment blocks; this final guard only
     # falls back to a full sort if the concatenated frame is still unsafe.
-    td_io.sort_frame_for_segments(df)
+    df = td_io.sort_frame_for_segments(df)
     stats = pd.concat(stat_parts, ignore_index=True) if stat_parts else compute_segment_stats(df)
     if len(stats) and seg_id_map:
         stats["seg_id"] = stats["seg_id"].astype(str).map(seg_id_map).fillna(
@@ -8526,6 +8477,7 @@ def _load_data_locked(pattern):
             df[c] = df[c].astype("category")
     df.attrs["_frame_token"] = ("data", key)
     df.attrs["_raw_rows"] = int(raw_rows)
+    df.attrs["_source_bytes"] = total_bytes
     df.attrs["_retained_rows"] = int(len(df))
     df.attrs["_load_row_budget"] = int(LOAD_ROW_BUDGET)
     _set_config_order(metas)
@@ -8537,7 +8489,7 @@ def _load_data_locked(pattern):
     _remember_data_cache_key(key)
     retained_pct = 100.0 * len(df) / max(raw_rows, 1)
     ready_message = (
-        f"Ready — loaded {len(files):,} files; retained {len(df):,} of "
+        f"Ready — {_source_size(total_bytes)} · {len(files):,} files · retained {len(df):,} of "
         f"{raw_rows:,} rows ({retained_pct:.1f}%)."
     )
     _progress_finish(op_id, ready_message)
@@ -8630,7 +8582,7 @@ app.layout = html.Div([
         html.Div([
             html.Div([
             html.Label("Data Source", style={"fontWeight": "bold", "fontSize": "12px"}),
-            # Drag-and-drop a folder (or click to pick) → auto-builds a glob.
+            # Drag-and-drop or click to resolve the actual source path.
             html.Div([
                 html.Div("Folder", style={"fontSize": "13px", "lineHeight": "1",
                                           "fontWeight": "bold", "pointerEvents": "none"}),

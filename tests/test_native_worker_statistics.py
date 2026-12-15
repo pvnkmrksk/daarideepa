@@ -734,3 +734,27 @@ const out=messages.at(-1).products;
     assert actual["segTableLen"] == 6
     assert actual["animTableLen"] == 6
 
+
+
+def test_async_reset_never_becomes_a_trajectory_link(tmp_path):
+    pd.DataFrame({
+        "Current Time": pd.date_range("2026-01-01", periods=9, freq="50ms"),
+        "CurrentTrial": 0, "CurrentStep": 1, "Scene": "Choice_desync",
+        "GameObjectPosX": [0, 1, 2] * 3,
+        "GameObjectPosZ": np.repeat([10, 100, -80], 3),
+        "stepIndex": np.repeat([0, 1, 0], 3),
+        "cumulativeStep": np.repeat([0, 1, 2], 3),
+    }).to_csv(tmp_path / "session_VR1_.csv", index=False)
+    dataset = load_native_dataset(str(tmp_path))
+    actual = worker("""
+      initDataset({header:payloadHeader,buffer:binary,bodyOffset:payloadBodyOffset});
+      compute({state:{groupBy:"all"},scope:"trajectory",requestId:1});
+      const paths = messages.at(-1).products.trajectory;
+      [paths.vertices, paths.segments, data.time, data.movement]
+    """, dataset.binary)
+    links = np.reshape(actual[0], (-1, 4))
+    assert len(links) == 6
+    np.testing.assert_array_equal(links[:, 1], links[:, 3])
+    assert len(set(actual[1])) == 3
+    assert actual[2][::3] == [0, 0, 0]
+    assert actual[3][::3] == [None, None, None]

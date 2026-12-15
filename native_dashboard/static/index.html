@@ -387,7 +387,7 @@
             <div>
               <label for="source-input">CSV, folder, or recursive glob</label>
               <div class="source-row">
-                <input id="source-input" name="source" autocomplete="off" placeholder="Drop any folder/CSVs, paste a path, or browse below">
+                <input id="source-input" name="source" autocomplete="off" placeholder="Drop a folder or CSV, paste a path, or browse below">
                 <button class="primary" id="load-button" type="submit">Load</button>
               </div>
             </div>
@@ -957,8 +957,8 @@
   <div class="drop-overlay" id="drop-overlay" hidden>
     <div class="drop-panel">
       <span class="drop-icon" aria-hidden="true">↓</span>
-      <b>Drop any folder or CSV files anywhere</b>
-      <small>Resolves mounted drives directly in place — nested CSVs and config JSONs load automatically.</small>
+      <b>Drop a recording folder or animal CSV</b>
+      <small>Reads the mounted path directly. Raw JSONL and agent logs are skipped.</small>
     </div>
   </div>
 

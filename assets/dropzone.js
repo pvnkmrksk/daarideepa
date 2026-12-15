@@ -1,26 +1,12 @@
-// Folder drag-and-drop / click-to-pick for the trajectory dashboard.
-// Reads the dropped folder's CSV relative paths client-side and hands them to
-// Dash via set_props('drop-data', ...). The server resolves them to a glob.
-(function () {
-  function send(folder, files) {
-    if (window.dash_clientside && window.dash_clientside.set_props) {
-      var hasVr = files.some(function (path) {
-        return /_VR[^/]*\.csv$/i.test(String(path));
-      });
-      var guessed = (folder ? folder.replace(/\/+$/, '') + '/' : '') +
-        '**/' + (hasVr ? '*_VR*.csv' : '*.csv');
-      window.dash_clientside.set_props('glob-input', {value: guessed});
-      window.dash_clientside.set_props('load-status', {
-        children: 'Received ' + files.length.toLocaleString() +
-          ' CSV path(s) — resolving the folder and starting parallel loading…'
-      });
-      window.dash_clientside.set_props(
-        'load-progress-interval', {disabled: false}
-      );
-      window.dash_clientside.set_props('drop-data', {
-        data: { folder: folder, files: files.slice(0, 4000), n: files.length, ts: Date.now() }
-      });
-    }
+// Use the same path and file selectors as the native viewer.
+import("/trajectory-drop.js").then(function ({collectDroppedItems, collectPickedFiles, droppedPath}) {
+  function send(items, path) {
+    var files = items.map(({path, size}) => ({path, size}));
+    var first = files[0]?.path || "";
+    var folder = first.includes("/") ? first.split("/")[0] : "";
+    window.dash_clientside.set_props("drop-data", {
+      data: {path, folder, files, n: files.length, ts: Date.now()}
+    });
   }
 
   function init() {
@@ -41,18 +27,8 @@
     zone.addEventListener('click', function () { input.click(); });
 
     input.addEventListener('change', function () {
-      var files = [], folder = '';
-      for (var i = 0; i < input.files.length; i++) {
-        var rp = input.files[i].webkitRelativePath || input.files[i].name;
-        if (rp.toLowerCase().endsWith('.csv')) files.push(rp);
-        if (!folder && rp.indexOf('/') >= 0) folder = rp.split('/')[0];
-      }
-      if (files.length && zone.__setBusy) {
-        zone.__setBusy(
-          'Received ' + files.length.toLocaleString() + ' CSV path(s)…'
-        );
-      }
-      send(folder, files);
+      send(collectPickedFiles(input.files, false));
+      input.value = "";
     });
 
     var label = document.getElementById('drop-label');
@@ -77,7 +53,8 @@
     function isFileDrag(e) {
       var types = e.dataTransfer && e.dataTransfer.types;
       if (!types) return false;
-      return Array.prototype.indexOf.call(types, 'Files') >= 0;
+      return types.includes('Files') || types.includes('text/uri-list') ||
+        (types.includes('text/plain') && zone.contains(e.target));
     }
 
     function isDropSurface(target) {
@@ -114,18 +91,12 @@
       if (label) label.textContent = msg || 'Processing…';
       if (sub) sub.textContent = 'Message received · resolving path…';
     }
-    zone.__setBusy = busy;
-    // Clear the busy state once loading actually starts (progress bar shows).
-    var track = document.getElementById('load-progress-track');
-    if (track) {
-      new MutationObserver(function () {
-        if (getComputedStyle(track).display !== 'none') {
-          zone.__busy = false;
-          zone.classList.remove('is-receiving-data');
-          if (label) label.textContent = defLabel;
-          if (sub) sub.textContent = defSub;
-        }
-      }).observe(track, { attributes: true, attributeFilter: ['style'] });
+    function clearBusy() {
+      zone.__busy = false;
+      zone.classList.remove('is-receiving-data');
+      if (label) label.textContent = defLabel;
+      if (sub) sub.textContent = defSub;
+      hi(false);
     }
     function dragOn(e) {
       if (!isFileDrag(e) || !isDropSurface(e.target)) return;
@@ -149,58 +120,21 @@
       });
     });
 
-    function handleDrop(e) {
+    async function handleDrop(e) {
       if (!isFileDrag(e) || !isDropSurface(e.target)) return;
       dragDepth = 0;
       e.preventDefault(); e.stopPropagation(); hi(false);
-      busy('Reading dropped folder…');
-      var items = e.dataTransfer.items;
-      var files = [], folderName = '', pending = 0, done = false;
-
-      function finish() { if (!done) { done = true; send(folderName, files); } }
-
-      function walk(entry, path) {
-        if (!entry) return;
-        if (entry.isFile) {
-          pending++;
-          entry.file(function (f) {
-            var rp = path + entry.name;
-            if (rp.toLowerCase().endsWith('.csv')) files.push(rp);
-            if (--pending === 0) finish();
-          }, function () { if (--pending === 0) finish(); });
-        } else if (entry.isDirectory) {
-          if (!folderName) folderName = entry.name;
-          var reader = entry.createReader();
-          pending++;
-          (function readBatch() {
-            reader.readEntries(function (ents) {
-              if (ents.length) {
-                ents.forEach(function (en) { walk(en, path + entry.name + '/'); });
-                readBatch();
-              } else if (--pending === 0) { finish(); }
-            }, function () { if (--pending === 0) finish(); });
-          })();
-        }
+      busy('Checking dropped source…');
+      try {
+        var path = droppedPath(e.dataTransfer);
+        send(path ? [] : await collectDroppedItems(e.dataTransfer), path);
+      } catch (_) {
+        window.dash_clientside.set_props("load-status", {
+          children: "Could not read the drop. Paste the mounted path instead."
+        });
+      } finally {
+        clearBusy();
       }
-
-      var roots = [];
-      if (items) {
-        for (var i = 0; i < items.length; i++) {
-          var entry = items[i].webkitGetAsEntry && items[i].webkitGetAsEntry();
-          if (entry) roots.push(entry);
-        }
-      }
-      if (!roots.length) {
-        var fl = e.dataTransfer.files || [];
-        for (var j = 0; j < fl.length; j++) {
-          var rp = fl[j].name;
-          if (rp.toLowerCase().endsWith('.csv')) files.push(rp);
-        }
-        finish();
-        return;
-      }
-      roots.forEach(function (r) { walk(r, ''); });
-      setTimeout(function () { if (pending === 0) finish(); }, 80);
     }
     [zone, plotTarget].filter(Boolean).forEach(function (target) {
       target.addEventListener('drop', handleDrop, false);
@@ -209,4 +143,4 @@
 
   if (document.readyState !== 'loading') init();
   else document.addEventListener('DOMContentLoaded', init);
-})();
+});

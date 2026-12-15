@@ -347,7 +347,7 @@ body {
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: auto auto 3px;
+  grid-template-rows: auto auto 6px;
   column-gap: 8px;
   flex: 1 1 480px;
   min-width: 180px;
@@ -416,7 +416,7 @@ body {
   min-width: 0;
   overflow: hidden;
   color: #172033;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 620;
   line-height: 1.3;
   text-overflow: ellipsis;
@@ -424,6 +424,7 @@ body {
 }
 
 .status-detail {
+  padding-right: 140px;
   min-width: 0;
   overflow: hidden;
   color: #667085;
@@ -436,7 +437,7 @@ body {
 .status-progress-track {
   grid-column: 2;
   position: relative;
-  height: 3px;
+  height: 6px;
   overflow: hidden;
   border-radius: 999px;
   background: #e5eaf2;
@@ -453,9 +454,9 @@ body {
 .status-progress-text {
   position: absolute;
   right: 8px;
-  bottom: 7px;
+  bottom: 10px;
   color: #667085;
-  font-size: 8px;
+  font-size: 10px;
   line-height: 1;
   pointer-events: none;
 }

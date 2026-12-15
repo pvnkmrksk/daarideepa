@@ -21,12 +21,12 @@ subprocess.run(
 )
 print("Standalone package: " + str(ROOT / "dist" / "DaariDeepa"))
 
-if sys.platform != "win32":
+if sys.platform.startswith("linux"):
     launcher = (
         ROOT
         / "dist"
         / "DaariDeepa"
-        / ("OpenDashboard.command" if sys.platform == "darwin" else "OpenDashboard.sh")
+        / "OpenDashboard.sh"
     )
     launcher.write_text(
         '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./DaariDeepa --open-browser "$@"\n'
@@ -37,10 +37,18 @@ platform_name = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.pl
 architecture = {"aarch64": "arm64", "AMD64": "x64", "x86_64": "x64"}.get(
     platform.machine(), platform.machine()
 )
-archive = shutil.make_archive(
-    str(ROOT / "dist" / f"DaariDeepa-{platform_name}-{architecture}"),
-    "zip",
-    ROOT / "dist",
-    "DaariDeepa",
-)
-print("Download archive: " + archive)
+dist = ROOT / "dist"
+archive = dist / f"DaariDeepa-{platform_name}-{architecture}.zip"
+# The Unix runtimes contain symlinks. Dereferencing them can invalidate a
+# signed app bundle and duplicates large parts of the embedded frameworks.
+if sys.platform == "darwin":
+    subprocess.run(
+        ["ditto", "-c", "-k", "--keepParent", "--norsrc", "DaariDeepa.app", archive],
+        cwd=dist, check=True,
+    )
+elif sys.platform == "win32":
+    shutil.make_archive(str(archive.with_suffix("")), "zip", dist, "DaariDeepa")
+else:
+    archive.unlink(missing_ok=True)
+    subprocess.run(["zip", "-qry", archive, "DaariDeepa"], cwd=dist, check=True)
+print("Download archive: " + str(archive))

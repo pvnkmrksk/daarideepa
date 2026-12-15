@@ -30,7 +30,7 @@ from trajectory_dashboard.ingest import (
     deduplicate_source_files as _deduplicate_source_files,
     discover_streaming_assets_configs,
     is_appledouble_name,
-    is_sidecar_csv_name,
+    is_candidate_csv,
     preflight_csv_files,
     sample_file_digest as _sample_file_digest,
 )
@@ -303,11 +303,12 @@ def _suggest_spatial_units(
     return {"scale": 1.0, "label": "cm", "auto": True}
 
 
-def _load_reference_dataset(pattern: str):
+def _load_reference_dataset(pattern: str, *, discovered_files=None, progress=None):
     """Bounded parallel load using shared preflight, deduplication, and row quotas."""
 
     resolved_pattern = str(DEMO_DIR) if pattern == DEMO_SOURCE else pattern
-    discovered_files = td_io.find_csv_files(resolved_pattern)
+    if discovered_files is None:
+        discovered_files = td_io.find_csv_files(resolved_pattern)
     if not discovered_files:
         raise NativeDatasetError("No trajectory CSV files matched this source.")
 
@@ -321,6 +322,10 @@ def _load_reference_dataset(pattern: str):
             f"Skipped {skipped_total} unsupported CSV files."
         )
 
+    sizes = {path: os.path.getsize(path) for path in files}
+    total_bytes = sum(sizes.values())
+    if progress:
+        progress(0, len(files), 0, total_bytes)
     quotas = allocate_file_quotas(
         files,
         LOAD_ROW_BUDGET if LOAD_ROW_BUDGET > 0 else None,
@@ -346,15 +351,9 @@ def _load_reference_dataset(pattern: str):
 
     def load_one(item):
         index, path = item
-        frame = td_io.load_csv_fast(path, include_numeric=False)
+        frame = td_io.load_csv_fast(path, include_numeric=False, source_key=source_keys.get(path))
         if frame is None:
             return index, path, None, None, 0
-        if path in source_keys:
-            frame["SourceFile"] = pd.Categorical.from_codes(
-                np.zeros(len(frame), dtype=np.int8),
-                categories=[source_keys[path]],
-            )
-            td_io._rebuild_segment_ids(frame)
 
         raw_rows = len(frame)
         raw_speed = velocity_all(frame)
@@ -434,7 +433,14 @@ def _load_reference_dataset(pattern: str):
         thread_name_prefix="native-load",
     ) as pool:
         futures = [pool.submit(load_one, item) for item in enumerate(files)]
-        results = [future.result() for future in concurrent.futures.as_completed(futures)]
+        results = []
+        done_bytes = 0
+        for future in concurrent.futures.as_completed(futures):
+            result = future.result()
+            results.append(result)
+            done_bytes += sizes[result[1]]
+            if progress:
+                progress(len(results), len(files), done_bytes, total_bytes)
     results.sort(key=lambda item: item[0])
     frames = [item[2] for item in results if item[2] is not None]
     stat_parts = [item[3] for item in results if item[3] is not None]
@@ -472,6 +478,8 @@ def _load_reference_dataset(pattern: str):
             frame[column] = frame[column].astype("category")
 
     frame.attrs["_raw_rows"] = int(sum(item[4] for item in results))
+    frame.attrs["_source_bytes"] = sum(sizes[item[1]] for item in results if item[2] is not None)
+    frame.attrs["_async_files"] = sum("_inner_run" in part for part in frames)
     frame.attrs["_discovered_files"] = len(preflight.discovered_files)
     frame.attrs["_duplicate_files_skipped"] = len(preflight.duplicate_files)
     frame.attrs["_unsupported_files_skipped"] = len(preflight.unsupported_files)
@@ -502,8 +510,12 @@ def _build_native_dataset(
     source_signature=None,
     *,
     keep_frame: bool = True,
+    discovered_files=None,
+    progress=None,
 ) -> NativeDataset:
-    frame, stats, metadata = _load_reference_dataset(pattern)
+    frame, stats, metadata = _load_reference_dataset(
+        pattern, discovered_files=discovered_files, progress=progress,
+    )
     if frame is None or len(frame) == 0:
         raise NativeDatasetError("No valid trajectory rows matched this source.")
     stats = stats if stats is not None else pd.DataFrame()
@@ -797,6 +809,8 @@ def _build_native_dataset(
         ),
         "counts": {
             "files": int(frame["SourceFile"].nunique()),
+            "sourceBytes": frame.attrs["_source_bytes"],
+            "asyncFiles": frame.attrs["_async_files"],
             "discoveredFiles": int(frame.attrs.get("_discovered_files", frame["SourceFile"].nunique())),
             "duplicateFilesSkipped": int(frame.attrs.get("_duplicate_files_skipped", 0)),
             "unsupportedFilesSkipped": int(frame.attrs.get("_unsupported_files_skipped", 0)),
@@ -847,14 +861,13 @@ def _build_native_dataset(
     )
 
 
-def _source_cache_signature(pattern: str) -> tuple:
+def _source_cache_signature(pattern: str, discovered_files=None) -> tuple:
     """Build a fast cache signature ignoring AppleDouble and non-trajectory sidecars."""
 
     target = str(DEMO_DIR) if pattern == DEMO_SOURCE else pattern
-    files = [
-        path for path in td_io.find_csv_files(target)
-        if not is_sidecar_csv_name(path)
-    ]
+    if discovered_files is None:
+        discovered_files = td_io.find_csv_files(target)
+    files = [path for path in discovered_files if is_candidate_csv(path)]
     folders = sorted({os.path.dirname(os.path.abspath(path)) for path in files})
     metadata_files: list[str] = []
     for folder in folders:
@@ -876,11 +889,12 @@ def _source_cache_signature(pattern: str) -> tuple:
     return (pattern, tuple(stat_entries), LOAD_ROW_BUDGET)
 
 
-def load_native_dataset(pattern: str, *, keep_frame: bool = False) -> NativeDataset:
+def load_native_dataset(pattern: str, *, keep_frame: bool = False, progress=None) -> NativeDataset:
     pattern = str(pattern or "").strip()
     if not pattern:
         raise NativeDatasetError("Enter a CSV file, folder, or recursive glob.")
-    cache_key = _source_cache_signature(pattern)
+    discovered_files = td_io.find_csv_files(pattern)
+    cache_key = _source_cache_signature(pattern, discovered_files)
     with _CACHE_LOCK:
         cached_id = _CACHE_LOOKUP.get(cache_key)
         cached = _CACHE.get(cached_id) if cached_id else None
@@ -888,7 +902,8 @@ def load_native_dataset(pattern: str, *, keep_frame: bool = False) -> NativeData
             _CACHE.move_to_end(cached.dataset_id)
             return cached
     dataset = _build_native_dataset(
-        pattern, source_signature=cache_key, keep_frame=keep_frame
+        pattern, source_signature=cache_key, keep_frame=keep_frame,
+        discovered_files=discovered_files, progress=progress,
     )
     with _CACHE_LOCK:
         _CACHE.pop(dataset.dataset_id, None)

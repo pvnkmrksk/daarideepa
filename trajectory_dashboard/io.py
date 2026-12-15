@@ -25,10 +25,10 @@ if int(pd.__version__.split(".", 1)[0]) >= 3:
 
 from .filters import compute_segment_stats
 from .ingest import (
-    CORE_TRAJECTORY_COLUMNS,
     discover_streaming_assets_configs,
+    has_trajectory_columns,
     is_appledouble_name,
-    is_virtual_clone_name,
+    is_candidate_csv,
     is_virtual_clone_vr,
     preflight_csv_files,
     read_text_safe,
@@ -138,7 +138,7 @@ def find_csv_files(pattern: str) -> list[str]:
     if not pattern:
         return []
     if os.path.isfile(pattern):
-        return [] if is_appledouble_name(pattern) else [pattern]
+        return [pattern] if pattern.lower().endswith((".csv", ".csv.gz")) and not is_appledouble_name(pattern) else []
     if os.path.isdir(pattern):
         root = Path(pattern)
         resolved_root = root.resolve()
@@ -153,10 +153,11 @@ def find_csv_files(pattern: str) -> list[str]:
             except (OSError, ValueError):
                 return False
 
-        found = sorted({
-            path for suffix in ("*.csv", "*.csv.gz")
-            for path in root.rglob(suffix) if inside(path)
-        })
+        found = sorted(
+            Path(folder, name) for folder, _, names in os.walk(root)
+            for name in names if name.lower().endswith((".csv", ".csv.gz"))
+            and inside(Path(folder, name))
+        )
         return [str(path) for path in found if path.is_file()]
     found = sorted(glob.glob(pattern, recursive=True))
     if not found and not pattern.endswith((".csv", ".csv.gz")):
@@ -166,7 +167,7 @@ def find_csv_files(pattern: str) -> list[str]:
         })
     return [
         path for path in found
-        if path.endswith((".csv", ".csv.gz"))
+        if path.lower().endswith((".csv", ".csv.gz"))
         and not is_appledouble_name(path)
         and os.path.isfile(path)
     ]
@@ -463,6 +464,11 @@ def assign_trial_index(df: pd.DataFrame | None) -> pd.DataFrame | None:
     starts[0] = 1
     if len(df) > 1:
         starts[1:] = (raw[1:] != raw[:-1]).astype(np.int32)
+    if "_multi_rig" in df:
+        df["TrialIndex"] = pd.Series(starts, index=df.index).groupby(
+            [df["SourceFile"], df["VR"]], sort=False, observed=True
+        ).cumsum()
+        return df
     seg_ord = np.cumsum(starts, dtype=np.int32)
     if "SourceFile" in df.columns:
         sf_col = df["SourceFile"]
@@ -484,14 +490,55 @@ def assign_trial_index(df: pd.DataFrame | None) -> pd.DataFrame | None:
     return df
 
 
+def _split_inner_sequences(df: pd.DataFrame) -> None:
+    """Detect per-rig MATREX resets in acquisition order, before sampling or sorting.
+
+    DynamicSequenceController calls SetStep on each rig at ResetVR. Ordinary
+    loggers also emit these fields, but keep (-1, 0, 0) throughout. Count
+    changes within the original file/trial/step so a restarted counter or a
+    repeated step name never reconnects an earlier path.
+    """
+    markers = {}
+    for column in ("stepIndex", "loopIndex", "cumulativeStep"):
+        if column in df:
+            values = pd.to_numeric(df[column], errors="coerce")
+            if values.nunique() > 1:
+                markers[column] = values
+    if "StepName" in df and not {"stepIndex", "cumulativeStep"}.intersection(markers):
+        names = df["StepName"].replace("unknown", pd.NA)
+        if names.nunique() > 1:
+            markers["name"] = names
+    if not markers and "_multi_rig" not in df:
+        return
+    outer = df["_seg_id"].cat.codes
+    if "_multi_rig" in df:
+        outer = df.groupby([outer, "VR"], sort=False, observed=True).ngroup()
+    runs = pd.Series(0, index=df.index, dtype="int32")
+    if markers:
+        states = pd.DataFrame(markers)
+        if states.isna().any().any():
+            states = states.groupby(outer, sort=False).ffill()
+        previous = states.groupby(outer, sort=False).shift()
+        changed = (previous.notna() & states.ne(previous)).any(axis=1)
+        if changed.any():
+            runs = changed.groupby(outer, sort=False).cumsum().astype("int32")
+        elif "_multi_rig" not in df:
+            return
+    if "_multi_rig" in df:
+        runs = df.groupby(["VR", runs], sort=False, observed=True).ngroup().astype("int32")
+    df["_inner_run"] = runs
+    _rebuild_segment_ids(df)
+
+
 def _rebuild_segment_ids(df: pd.DataFrame) -> None:
-    """Build `_seg_id` via unique `(SourceFile, trial, step)` dictionary codes (O(S) strings, not O(N))."""
+    """Build file/trial/step IDs, preserving inner runs across source and trial remaps."""
 
     if len(df) == 0:
         df["_seg_id"] = pd.Series(dtype="category")
         return
     trials = pd.to_numeric(df["CurrentTrial"], errors="coerce").fillna(0).to_numpy(dtype=np.int64)
     steps = pd.to_numeric(df["CurrentStep"], errors="coerce").fillna(0).to_numpy(dtype=np.int64)
+    inner = df["_inner_run"].fillna(0).to_numpy(dtype=np.int32) if "_inner_run" in df else None
 
     sf = df["SourceFile"]
     if isinstance(sf.dtype, pd.CategoricalDtype):
@@ -511,6 +558,8 @@ def _rebuild_segment_ids(df: pd.DataFrame) -> None:
             & (trials[1:] == trials[:-1])
             & (steps[1:] == steps[:-1])
         )
+        if inner is not None:
+            same_prev[1:] &= inner[1:] == inner[:-1]
     run_starts = np.flatnonzero(~same_prev)
     run_ends = np.concatenate((run_starts[1:], np.array([len(df)], dtype=np.int64)))
     run_lens = run_ends - run_starts
@@ -518,11 +567,13 @@ def _rebuild_segment_ids(df: pd.DataFrame) -> None:
     head_sf = sf_codes[run_starts]
     head_tr = trials[run_starts]
     head_st = steps[run_starts]
-    head_tuples = pd.MultiIndex.from_arrays([head_sf, head_tr, head_st])
+    head_inner = inner[run_starts] if inner is not None else np.zeros(len(run_starts), dtype=np.int32)
+    head_tuples = pd.MultiIndex.from_arrays([head_sf, head_tr, head_st, head_inner])
     head_codes, uniques = pd.factorize(head_tuples, sort=False)
     labels = [
         f"{sf_cats[int(u_sf)]}_T{int(u_tr)}_S{int(u_st)}"
-        for u_sf, u_tr, u_st in uniques
+        + (f"_R{int(run)}" if run else "")
+        for u_sf, u_tr, u_st, run in uniques
     ]
     row_codes = np.repeat(head_codes, run_lens)
     df["_seg_id"] = pd.Categorical.from_codes(row_codes, categories=labels)
@@ -612,6 +663,11 @@ def concatenate_restarted_trials(df: pd.DataFrame | None) -> pd.DataFrame | None
 
     if files.empty:
         return df
+
+    # One file-wide trial offset cannot represent several independent rigs.
+    if "_multi_rig" in df:
+        combined = df.loc[df["_multi_rig"].eq(True), "SourceFile"].unique()
+        files = files.loc[~files["SourceFile"].isin(combined)]
 
     # Filter out unknown VRs, placeholder IDs, and session:VR fallback IDs
     valid_mask = (
@@ -821,71 +877,8 @@ def _parse_timestamps_utc_naive(series: pd.Series) -> pd.Series:
     return parsed.dt.tz_localize(None)
 
 
-def load_csv_fast(
-    filepath: str,
-    *,
-    include_numeric: bool = True,
-    source_key: str | None = None,
-) -> pd.DataFrame | None:
-    """Load and normalize one trajectory CSV.
-
-    Supports all 7 MATREX VR CSV generations (including 2023 files missing
-    ``CurrentTrial``), skips AppleDouble and virtual ``*Clone*`` GameObjects,
-    sanitizes placeholder ``FlyID``/``Comments``/``ExperimenterName``, and tags
-    unconfigured/placeholder rigs for empty-rig gating.
-    """
-
-    if is_appledouble_name(filepath) or is_virtual_clone_name(filepath):
-        return None
-    try:
-        read_options: dict = {"low_memory": False}
-        if not include_numeric:
-            read_options["usecols"] = lambda column: column in _ANALYSIS_LOAD_COLUMNS
-        df = pd.read_csv(filepath, **read_options)
-    except Exception:
-        return None
-    if not all(col in df.columns for col in CORE_TRAJECTORY_COLUMNS):
-        return None
-    if _frame_is_virtual_clone(df):
-        return None
-    if "CurrentTrial" not in df.columns:
-        df["CurrentTrial"] = 0
-
-    df["Current Time"] = _parse_timestamps_utc_naive(df["Current Time"])
-
-    for col in ("CurrentTrial", "CurrentStep", "GameObjectPosX", "GameObjectPosZ"):
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    df.dropna(subset=REQUIRED_COLUMNS, inplace=True)
-    if len(df) == 0:
-        return None
-
-    # Downcast high-volume float64 coordinate/sensor columns immediately to cut peak RSS ~50%.
-    for f32_col in (
-        "GameObjectPosX", "GameObjectPosY", "GameObjectPosZ",
-        "GameObjectRotX", "GameObjectRotY", "GameObjectRotZ",
-        "SensPosX", "SensPosY", "SensPosZ",
-        "SensRotX", "SensRotY", "SensRotZ",
-        "SensRotXRad", "SensRotYRad", "SensRotZRad",
-    ):
-        if f32_col in df.columns:
-            df[f32_col] = pd.to_numeric(df[f32_col], errors="coerce").astype("float32")
-
-    csv_dir = os.path.dirname(filepath)
-    csv_base = os.path.basename(filepath)
-
-    if "ConfigFile" not in df.columns:
-        mapping = _sequence_mapping(_find_sequence_config(csv_dir, csv_base))
-        if mapping:
-            step_key = df["CurrentStep"].astype("int64")
-            df["ConfigFile"] = step_key.map(mapping).fillna("unknown")
-        else:
-            df["ConfigFile"] = "unknown"
-    else:
-        df["ConfigFile"] = _clean_row_series_text(df["ConfigFile"], default="unknown")
-
-    df["SceneName"] = _scene_name_from_frame(df)
-
-    vr_number = _normalise_vr(csv_base) or _vr_from_frame(df)
+def _apply_rig_metadata(df: pd.DataFrame, csv_dir: str, csv_base: str, vr_number: str | None) -> None:
+    """Apply the shared rig identity and metadata rules to one animal stream."""
     df["VR"] = vr_number or "unknown"
 
     sys_cfg_path = _find_system_config(csv_dir)
@@ -953,6 +946,92 @@ def load_csv_fast(
     df["_has_fly_metadata"] = bool(has_fly_metadata)
     df["_vr_unconfigured"] = bool(vr_unconfigured)
 
+
+def load_csv_fast(
+    filepath: str,
+    *,
+    include_numeric: bool = True,
+    source_key: str | None = None,
+) -> pd.DataFrame | None:
+    """Load and normalize one trajectory CSV.
+
+    Supports all 7 MATREX VR CSV generations (including 2023 files missing
+    ``CurrentTrial``), skips AppleDouble and virtual ``*Clone*`` GameObjects,
+    sanitizes placeholder ``FlyID``/``Comments``/``ExperimenterName``, and tags
+    unconfigured/placeholder rigs for empty-rig gating.
+    """
+
+    if not is_candidate_csv(filepath):
+        return None
+    try:
+        read_options: dict = {"low_memory": False}
+        if not include_numeric:
+            read_options["usecols"] = lambda column: column in _ANALYSIS_LOAD_COLUMNS
+        df = pd.read_csv(filepath, **read_options)
+    except Exception:
+        return None
+    if not has_trajectory_columns(df.columns):
+        return None
+    if _frame_is_virtual_clone(df):
+        return None
+    if "CurrentTrial" not in df.columns:
+        df["CurrentTrial"] = 0
+    if "CurrentStep" not in df.columns:
+        df["CurrentStep"] = 0
+
+    df["Current Time"] = _parse_timestamps_utc_naive(df["Current Time"])
+
+    for col in ("CurrentTrial", "CurrentStep", "GameObjectPosX", "GameObjectPosZ"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df.dropna(subset=REQUIRED_COLUMNS, inplace=True)
+    if len(df) == 0:
+        return None
+
+    # Downcast high-volume float64 coordinate/sensor columns immediately to cut peak RSS ~50%.
+    for f32_col in (
+        "GameObjectPosX", "GameObjectPosY", "GameObjectPosZ",
+        "GameObjectRotX", "GameObjectRotY", "GameObjectRotZ",
+        "SensPosX", "SensPosY", "SensPosZ",
+        "SensRotX", "SensRotY", "SensRotZ",
+        "SensRotXRad", "SensRotYRad", "SensRotZRad",
+    ):
+        if f32_col in df.columns:
+            df[f32_col] = pd.to_numeric(df[f32_col], errors="coerce").astype("float32")
+
+    csv_dir = os.path.dirname(filepath)
+    csv_base = os.path.basename(filepath)
+
+    if "ConfigFile" not in df.columns:
+        mapping = _sequence_mapping(_find_sequence_config(csv_dir, csv_base))
+        if mapping:
+            step_key = df["CurrentStep"].astype("int64")
+            df["ConfigFile"] = step_key.map(mapping).fillna("unknown")
+        else:
+            df["ConfigFile"] = "unknown"
+    else:
+        df["ConfigFile"] = _clean_row_series_text(df["ConfigFile"], default="unknown")
+
+    df["SceneName"] = _scene_name_from_frame(df)
+
+    # MATREX normally writes one file per rig. For combined exports, preserve
+    # acquisition order within each rig and resolve its metadata independently.
+    rigs = None
+    if "VR" in df and df["VR"].nunique() > 1:
+        labels = df["VR"].astype("category")
+        normalized = labels.map({v: _normalise_vr(v) for v in labels.cat.categories})
+        if normalized.nunique() > 1:
+            rigs = normalized.astype("string").fillna("unknown")
+    if rigs is None:
+        _apply_rig_metadata(df, csv_dir, csv_base, _normalise_vr(csv_base) or _vr_from_frame(df))
+    else:
+        streams = []
+        for rig, stream in df.groupby(rigs, sort=False, observed=True):
+            stream = stream.copy()
+            _apply_rig_metadata(stream, csv_dir, csv_base, rig)
+            streams.append(stream)
+        df = pd.concat(streams, ignore_index=True)
+        df["_multi_rig"] = True
+
     # Normalize optional rapid-EDA sequence / dynamic-swap columns when present
     if "stepName" in df.columns:
         df["StepName"] = _clean_row_series_text(df["stepName"], default="unknown")
@@ -967,6 +1046,7 @@ def load_csv_fast(
     df["SourceFile"] = str(source_key) if source_key else csv_base
 
     _rebuild_segment_ids(df)
+    _split_inner_sequences(df)
     _stabilise_scene_per_segment(df)
     for seg_cat_col in ("StepName", "LoopIndex", "SwapSide"):
         if seg_cat_col in df.columns:
@@ -978,7 +1058,7 @@ def load_csv_fast(
         "GameObjectPosY", "GameObjectPosZ", "ConfigFile", "SceneName", "VR",
         "FlyID", "Sex", "SessionComment", "ExperimenterName", "StepName",
         "LoopIndex", "SwapSide", "SourceFolder", "SourceFile", "_seg_id",
-        "TrialIndex", "AnimalID", "SpeciesName", "OriginalCurrentTrial",
+        "TrialIndex", "AnimalID", "SpeciesName", "OriginalCurrentTrial", "_inner_run", "_multi_rig",
         "_placeholder_id", "_has_fly_metadata", "_vr_unconfigured",
         "SensPosX", "SensPosY", "SensPosZ",
         "SensRotY", "SensRotXRad", "SensRotYRad", "SensRotZRad",

@@ -1,6 +1,8 @@
 # Publish a standalone release
 
-Release the four packages from a single successful [Standalone dashboard builds run](https://github.com/pvnkmrksk/daarideepa/actions/workflows/native-build.yml) on `main`. The workflow runs the test suite, launches each packaged executable, and checks its HTTP, event stream, and ZeroMQ telemetry.
+Release the four packages from a single successful [Standalone dashboard builds run](https://github.com/pvnkmrksk/daarideepa/actions/workflows/native-build.yml) on `main`. The workflow runs the test suite, extracts each ZIP and launches its packaged dashboard. It verifies macOS bundle signatures and tests recorded resets, file filtering, HTTP, event streams and ZeroMQ telemetry. Update the macOS version in `daarideepa.spec` before building a new version.
+
+To repeat the archive check locally on the target OS, install the build dependencies from the [installation guide](install.md), run `python tools/build_native.py`, then run `python tools/smoke_archive.py dist/DaariDeepa-macos-arm64.zip` with that platform’s ZIP filename. On macOS, also open the extracted app in Finder and check browser launch, Dock reopen and Quit. For a downloaded build, follow the [first-launch steps](install.md#first-launch-on-macos).
 
 1. Pick a new version and identify a successful `main` run for the commit being released. If that commit has no completed run, dispatch the build workflow on `main` and wait for it to pass. In the run details, confirm that the commit and all four platform jobs match the intended source.
 

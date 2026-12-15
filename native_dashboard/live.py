@@ -265,6 +265,7 @@ def install_live_routes(
         if live_only and request.path in {
             "/api/browse",
             "/api/load",
+            "/api/load-progress",
             "/api/load-files",
             "/api/resolve-drop",
             "/native-config.json",
