@@ -418,7 +418,7 @@ async function main() {
   // 5. Interactive DOM Controller tests: Badge click inside <details><summary>, Popover -> Guide, Search, Copy, Locate
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
-  const prevNav = globalThis.navigator;
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   let copiedClipboardText = null;
 
   const docRoot = makeFakeElement('div');
@@ -496,11 +496,10 @@ async function main() {
     requestAnimationFrame: fn => { fn(); return 1; },
     addEventListener() {},
   };
-  globalThis.navigator = {
-    clipboard: {
-      async writeText(txt) { copiedClipboardText = txt; },
-    },
-  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {clipboard: {async writeText(txt) { copiedClipboardText = txt; }}},
+  });
 
   try {
     let openedWorkspace = null;
@@ -636,7 +635,8 @@ async function main() {
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
-    globalThis.navigator = prevNav;
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete globalThis.navigator;
   }
 
   console.log('PASS: Wave-8 inline documentation popovers, SVG diagrams, viewport clamping, methods strips, Cmd+K docs search, and 7-chapter Field Guide verified');
